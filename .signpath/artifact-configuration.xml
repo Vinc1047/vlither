@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paste this into the SignPath project as its artifact configuration. The GitHub artifact is a zip
+     holding app.exe; signing is refused unless the program's version block names Vlither and the
+     version the workflow sends (APP_VERSION from project.lua, e.g. 2.97.29). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="app.exe" product-name="Vlither" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

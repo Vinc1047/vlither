@@ -1,0 +1,133 @@
+# Builds the Windows client from this repository and has SignPath sign it.
+# Runs on a tag like v2.97.29 (it must match APP_VERSION in project.lua) or by hand.
+# Everything runs on GitHub-hosted runners, as SignPath's open source program requires.
+#
+# Set up once in the repository settings (Settings -> Secrets and variables -> Actions):
+#   secret   SIGNPATH_API_TOKEN            token of a SignPath user with submitter rights
+#   variable SIGNPATH_ORGANIZATION_ID      from the SignPath organization page
+#   variable SIGNPATH_PROJECT_SLUG         e.g. vlither
+#   variable SIGNPATH_SIGNING_POLICY_SLUG  release-signing (test-signing until approved)
+# Without the token the build still runs and keeps the unsigned program as an artifact.
+name: Build and sign
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PREMAKE_VERSION: 5.0.0-beta7
+  SLANG_VERSION: 2026.13.1
+  VULKAN_HEADERS_VERSION: v1.4.357
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's/.*"APP_VERSION=\\"\(.*\)\\"".*/\1/p' project.lua | head -n 1)
+          [ -n "$version" ] || { echo "APP_VERSION not found in project.lua"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match APP_VERSION $version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 make python3
+          mkdir -p "$RUNNER_TEMP/tools" "$RUNNER_TEMP/vulkan"
+          curl -fsSL "https://github.com/premake/premake-core/releases/download/v${PREMAKE_VERSION}/premake-${PREMAKE_VERSION}-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP/tools"
+          mkdir -p "$RUNNER_TEMP/slang"
+          curl -fsSL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64.tar.gz" | tar -xz -C "$RUNNER_TEMP/slang"
+          git -c advice.detachedHead=false clone -q --depth 1 --branch "$VULKAN_HEADERS_VERSION" https://github.com/KhronosGroup/Vulkan-Headers "$RUNNER_TEMP/vulkan-headers"
+          cp -r "$RUNNER_TEMP/vulkan-headers/include" "$RUNNER_TEMP/vulkan/include"
+          mkdir -p "$RUNNER_TEMP/vulkan/lib"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vulkan" >> "$GITHUB_ENV"
+
+      - name: Build release
+        run: |
+          premake5 --file=project.lua gmake
+          make -C build/makefiles config=release_windows CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ -j"$(nproc)"
+          mkdir -p out/unsigned out/symbols
+          cp build/bin/windows_x86_64_release/app.exe out/unsigned/
+          cp build/bin/windows_x86_64_release/app.symbols.exe out/symbols/
+
+      # SignPath takes the program from this artifact (a zip holding app.exe).
+      - name: Upload unsigned program
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: vlither-${{ steps.version.outputs.version }}-unsigned
+          path: out/unsigned/app.exe
+          if-no-files-found: error
+
+      # Not shipped: the same build with debug information, for resolving crash logs.
+      - name: Upload symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: vlither-${{ steps.version.outputs.version }}-symbols
+          path: out/symbols/app.symbols.exe
+          if-no-files-found: error
+          retention-days: 90
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check signing setup
+        id: setup
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "::warning::SIGNPATH_API_TOKEN is not set; the program stays unsigned."; fi
+
+      # Each request waits for a person to approve it on SignPath.
+      - name: Submit signing request
+        if: steps.setup.outputs.ready == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed
+
+      - name: Upload signed program
+        if: steps.setup.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vlither-${{ needs.build.outputs.version }}-signed
+          path: signed/app.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: steps.setup.outputs.ready == 'true' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          (cd signed && zip -q "../vlither-windows-$VERSION.zip" app.exe)
+          gh release create "$GITHUB_REF_NAME" "vlither-windows-$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" --title "Vlither $VERSION" \
+            --notes "Signed Windows build of Vlither $VERSION. See the code signing policy in the README."

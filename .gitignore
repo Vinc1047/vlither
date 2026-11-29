@@ -1,0 +1,8 @@
+build/
+symbols/
+out/
+signed/
+app/res/shaders/bin/
+compile_commands.json
+*.exe
+*.Identifier
