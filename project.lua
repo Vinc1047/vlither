@@ -128,7 +128,7 @@ workspace "vlither"
       -- "x86_64-w64-mingw32-dlltool -d vulkan-1.def -D vulkan-1.dll -y libvulkan_delay.a"), so the program
       -- starts on a computer without vulkan-1.dll and its launcher can say what is missing.
       libdirs { "app/lib" }
-      links { "thermite", "glfw", "vulkan_delay", "stdc++", "m", "gdi32", "ws2_32", "comdlg32", "crypt32", "advapi32", "winhttp", "winmm", "dwmapi", "ole32", "mmdevapi" }
+      links { "thermite", "glfw", "vulkan_delay", "stdc++", "m", "gdi32", "ws2_32", "comdlg32", "crypt32", "advapi32", "winhttp", "winmm", "dwmapi", "ole32", "mmdevapi", "wintrust", "version" }
 
     filter { "configurations:release" }
 			optimize "speed"
@@ -166,5 +166,7 @@ workspace "vlither"
 
     filter { "configurations:debug" }
       if os.getenv("VLITHER_AI_DEV_TOOLS") ~= "0" then defines { "VLITHER_AI_DEV_TOOLS=1" } end
+      -- Debug builds call themselves "dev" to the social server (app/src/social/build_check.c).
+      defines { "VLITHER_DEBUG_BUILD=1" }
       symbols "on"
       optimize "off"

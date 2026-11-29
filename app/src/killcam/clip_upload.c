@@ -8,6 +8,7 @@
 #include "../external/mongoose.h"
 #include "../localization.h"
 #include "../social/social_service.h"
+#include "../social/build_check.h"
 // The signed-in account's token (ui/social_ui.c), without the rest of the social UI's header (it needs ImGui's).
 const char* ui_social_token(void);
 unsigned ui_social_self_id(void);
@@ -189,7 +190,7 @@ static int https_post(const char* url, const char* token, const uint8_t* head, D
     WinHttpSetTimeouts(request, 15000, 15000, 60000, 60000);
     DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
     WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
-    swprintf(headers, 256, L"Content-Type: application/octet-stream\r\nAuthorization: Bearer %hs\r\n", token);
+    swprintf(headers, 256, L"Content-Type: application/octet-stream\r\nAuthorization: Bearer %hs\r\nX-Vlither-Build: %hs\r\n", token, build_check_kind());
     DWORD total = head_length + body_length, sent = 0;
     bool ok = WinHttpSendRequest(request, headers, (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, total, 0);
     DWORD written = 0;
@@ -580,7 +581,7 @@ static DWORD WINAPI fetch_thread(void* argument) {
     WinHttpSetTimeouts(request, 15000, 15000, 30000, 30000);
     DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
     WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
-    if (job->token[0]) swprintf(headers, 160, L"Authorization: Bearer %hs\r\n", job->token);
+    if (job->token[0]) swprintf(headers, 160, L"Authorization: Bearer %hs\r\nX-Vlither-Build: %hs\r\n", job->token, build_check_kind());
     else headers[0] = 0;
     DWORD code = 0, code_size = sizeof(code), length = 0, length_size = sizeof(length);
     bool answered = WinHttpSendRequest(request, headers[0] ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers[0] ? (DWORD)-1 : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(request, NULL) &&

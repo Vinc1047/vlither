@@ -759,6 +759,7 @@ typedef struct social_service {
   bool uncounted_game; // the mobile app is in the counted game: the server leaves this client's game out
   bool auth_required;
   bool in_use_elsewhere; // the mobile app is using this account: the server refuses this client until it closes
+  bool unofficial_client; // the server refuses builds that are not the signed release (backend/official_builds.go)
   bool quiet; // In a game with nothing social on screen: snapshots are fetched far less often.
   uint64_t announcement_feedback_revision;bool announcement_feedback_error;char announcement_feedback[256];char feedback[256]; bool feedback_error,feedback_quiet,active_clan_pending; uint64_t feedback_revision;
   int feedback_action; // the command the latest feedback answers (reward animations, ui/reward_fx.inc)

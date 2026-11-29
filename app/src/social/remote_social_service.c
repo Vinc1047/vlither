@@ -9,6 +9,7 @@ char social_login_install[33];
 #include <ctype.h>
 #include <string.h>
 #include "social_https.h"
+#include "build_check.h"
 #include "game_result_outbox.h"
 #include "../network/server_address.h"
 #include "score_flags.h"
@@ -754,6 +755,8 @@ static void event(struct mg_connection* c,int ev,void* data) {
     if(r->kind==2&&(r->action==SOCIAL_SEND_MESSAGE||r->action==SOCIAL_SHARE_ACHIEVEMENT)&&(r->action_channel==SOCIAL_GLOBAL||r->action_channel==SOCIAL_REGIONAL)&&status==429){long seconds=mg_json_get_long(h->body,"$.cooldownSeconds",5);if(seconds<1||seconds>5)seconds=5;s->global_chat_cooldown_until=mg_millis()+(uint64_t)seconds*1000;unsigned keep=0,total=r->count;for(unsigned i=0;i<total;i++){unsigned slot=(r->head+i)%32;if((r->actions[slot]==SOCIAL_SEND_MESSAGE||r->actions[slot]==SOCIAL_SHARE_ACHIEVEMENT)&&(mg_json_get_long(mg_str(r->queue[slot]),"$.channel",0)==SOCIAL_GLOBAL||mg_json_get_long(mg_str(r->queue[slot]),"$.channel",0)==SOCIAL_REGIONAL)){pending_drop(r,r->queue[slot]);mg_free(r->queue[slot]);continue;}unsigned dest=(r->head+keep++)%32;r->queue[dest]=r->queue[slot];r->actions[dest]=r->actions[slot];}r->count=keep;}
     // Refused because the mobile app holds the account; any answer that is not this refusal ends it.
     if(r->kind==1||r->kind==2){char device[16];jt(h->body,"$.inUse",device,sizeof(device));s->in_use_elsewhere=status==423&&device[0];}
+    // Not the signed release while the server refuses those: same idea, until an answer that is not this refusal.
+    if(r->kind<=2){bool unofficial=false;mg_json_get_bool(h->body,"$.unofficialClient",&unofficial);s->unofficial_client=status==403&&unofficial;}
     if(status>=200&&status<300){
       if(r->kind==2){
         if(r->action==SOCIAL_WEAR_TAG&&mg_json_get_tok(h->body,"$.wornTag").len){for(size_t i=0;i<s->cache.user_count;i++)if(s->cache.users[i].id==s->cache.self_id)s->cache.users[i].tag=json_id(h->body,"$.wornTag");}
@@ -892,7 +895,7 @@ static void request(remote_state* r,int kind,const char* body) {
   r->connection=mg_http_connect(&r->mgr,url,event,r);
   if(!r->connection){if(kind==2)pending_drop(r,NULL);if(kind==REQUEST_PARTNER_SPECTATOR)finish_partner_spectator(r, 0, mg_str(""));r->next_poll=mg_millis()+3000;if(kind==3)r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(kind==10)snprintf(r->icon_loaded,sizeof(r->icon_loaded),"%s",r->icon_sent);return;}
   struct mg_str host=mg_url_host(r->url);
-  mg_printf(r->connection,"%s %s HTTP/1.1\r\nHost: %.*s:%u\r\nAuthorization: Bearer %s\r\nX-Vlither-Partner: 2\r\nX-Vlither-Device: %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %llu\r\n\r\n%s",get?"GET":"POST",path,(int)host.len,host.buf,mg_url_port(r->url),r->service->session.token,social_device_id(),(unsigned long long)(body?strlen(body):0),body?body:"");
+  mg_printf(r->connection,"%s %s HTTP/1.1\r\nHost: %.*s:%u\r\nAuthorization: Bearer %s\r\nX-Vlither-Partner: 2\r\nX-Vlither-Device: %s\r\nX-Vlither-Build: %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %llu\r\n\r\n%s",get?"GET":"POST",path,(int)host.len,host.buf,mg_url_port(r->url),r->service->session.token,social_device_id(),build_check_kind(),(unsigned long long)(body?strlen(body):0),body?body:"");
 }
 static bool start(social_service* s,const social_session* session) {
   game_result_migrate();
@@ -1047,7 +1050,7 @@ static void goodbye(remote_state* r){
  if(r->secure){social_https_job* job=social_https_begin_invited(url,r->service->session.token,body,"");if(job){while(!InterlockedCompareExchange(&job->done,0,0)&&mg_millis()<deadline)Sleep(10);social_https_release(job);}return;}
 #endif
  struct mg_mgr mgr;mg_mgr_init(&mgr);bool done=false;struct mg_connection* c=mg_http_connect(&mgr,url,goodbye_event,&done);
- if(c){struct mg_str host=mg_url_host(url);mg_printf(c,"POST /v1/client HTTP/1.1\r\nHost: %.*s:%u\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %llu\r\n\r\n%s",(int)host.len,host.buf,mg_url_port(url),r->service->session.token,(unsigned long long)strlen(body),body);while(!done&&mg_millis()<deadline)mg_mgr_poll(&mgr,10);}
+ if(c){struct mg_str host=mg_url_host(url);mg_printf(c,"POST /v1/client HTTP/1.1\r\nHost: %.*s:%u\r\nAuthorization: Bearer %s\r\nX-Vlither-Build: %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %llu\r\n\r\n%s",(int)host.len,host.buf,mg_url_port(url),r->service->session.token,build_check_kind(),(unsigned long long)strlen(body),body);while(!done&&mg_millis()<deadline)mg_mgr_poll(&mgr,10);}
  mg_mgr_free(&mgr);
 }
 static void stop(social_service* s){remote_state* r=s->state;if(!r)return;

@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
+#include "build_check.h"
 // A random id this installation keeps under app/res/user (social_identity.c).
 const char* social_device_id(void);
 #define SOCIAL_HTTPS_LIMIT 8388608u
@@ -81,6 +82,8 @@ static DWORD WINAPI social_https_worker(void* arg) {
   if(j->invite[0]){size_t used=wcslen(headers);swprintf(headers+used,512-used,L"X-Vlither-Invite-Code: %hs\r\n",j->invite);}
   // This client may use the Partner Program, and its installation for partner invite checks (backend partner_review.go).
   if(j->token[0]){size_t used=wcslen(headers);swprintf(headers+used,1024-used,L"X-Vlither-Partner: 2\r\nX-Vlither-Device: %hs\r\n",social_device_id());}
+  // Signed, unsigned or debug build (build_check.h, backend/official_builds.go).
+  {size_t used=wcslen(headers);swprintf(headers+used,1024-used,L"X-Vlither-Build: %hs\r\n",build_check_kind());}
   if(j->range[0]){size_t used=wcslen(headers);swprintf(headers+used,1024-used,L"Accept-Encoding: identity\r\nRange: %hs\r\nIf-Range: %hs\r\n",j->range,j->if_range);}
   if(InterlockedCompareExchange(&j->cancelled,0,0))goto finished;
   DWORD size=j->request_body?(DWORD)strlen(j->request_body):0;

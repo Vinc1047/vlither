@@ -5,7 +5,7 @@ Vlither Social features (accounts, chat, clans, rankings, clips). It is based on
 [for-loop9/vlither](https://github.com/for-loop9/vlither) and, like it, licensed under the
 [GNU General Public License v3](LICENSE).
 
-Download: [latest release](../../releases/latest). The game also updates itself from inside the app.
+Download: [slither-social.com/download](https://slither-social.com/download). The game also updates itself from inside the app.
 
 ## Building (Windows program, cross-compiled on Linux)
 
@@ -35,4 +35,4 @@ Team roles:
 - Committers and reviewers: [@Vinc1047](https://github.com/Vinc1047)
 - Approvers: [@Vinc1047](https://github.com/Vinc1047)
 
-Privacy policy: see [PRIVACY.md](PRIVACY.md).
+Privacy policy: [slither-social.com/privacy](https://slither-social.com/privacy) (summary in [PRIVACY.md](PRIVACY.md)).

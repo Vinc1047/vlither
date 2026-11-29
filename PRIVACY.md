@@ -1,6 +1,7 @@
 # Privacy
 
-What Vlither sends over the network, and to whom.
+What Vlither sends over the network, and to whom. The full policy, the one every player accepts, is at
+[slither-social.com/privacy](https://slither-social.com/privacy).
 
 - **Slither.io game servers:** to play, the game connects to Slither.io servers like the browser game
   does, sending your nickname, skin and controls.

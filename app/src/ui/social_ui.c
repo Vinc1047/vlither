@@ -8170,6 +8170,8 @@ void ui_social_render(tenv* env) {
     bool login_overlay=logging_in||(login_started>=0&&igGetTime()-login_started<1.0);if(!login_overlay)login_started=-1;
     // The account is in use on the mobile app: the window stays greyed out under the server's words for it.
     bool used_elsewhere=service.in_use_elsewhere&&!d->available;if(used_elsewhere)login_overlay=true;
+    // Same for an unofficial copy while the server refuses those (official_builds.go): its words, no spinner.
+    if(service.unofficial_client&&!d->available){used_elsewhere=true;login_overlay=true;}
     igBeginDisabled(login_overlay);
     const social_profile* account=social_get_profile(d,d->self_id);bool restricted=account_suspended(account);
     igBeginDisabled(restricted);
@@ -8282,12 +8284,12 @@ void ui_social_render(tenv* env) {
     igEndDisabled();
     igEndDisabled();
     if(login_overlay){
-      ImVec2 min,size,label;igGetWindowPos(&min);igGetWindowSize(&size);const char* text=used_elsewhere?d->status:LocalizeText("TEXT_SOCIAL_LOGGING_IN");igCalcTextSize(&label,text,NULL,false,-1);
+      ImVec2 min,size,label;igGetWindowPos(&min);igGetWindowSize(&size);const char* text=used_elsewhere?d->status:LocalizeText("TEXT_SOCIAL_LOGGING_IN");float wrap=fmaxf(120,size.x-48);igCalcTextSize(&label,text,NULL,false,wrap);
       ImDrawList* draw=igGetWindowDrawList();ImVec2 center={min.x+size.x*.5f,min.y+size.y*.5f};float turn=(float)igGetTime()*6;
       ImDrawList_PushClipRect(draw,min,(ImVec2){min.x+size.x,min.y+size.y},false);
       ImDrawList_AddRectFilled(draw,min,(ImVec2){min.x+size.x,min.y+size.y},0x99000000,0,0);
       if(!used_elsewhere){ImDrawList_PathClear(draw);ImDrawList_PathArcTo(draw,(ImVec2){center.x,center.y-22},16,turn,turn+4.4f,32);ImDrawList_PathStroke(draw,0xffffffff,0,3);}
-      ImDrawList_AddText_Vec2(draw,(ImVec2){center.x-label.x*.5f,center.y+8},0xffffffff,text,NULL);
+      ImDrawList_AddText_FontPtr(draw,igGetFont(),igGetFontSize(),(ImVec2){center.x-label.x*.5f,center.y+8},0xffffffff,text,NULL,wrap,NULL);
       ImDrawList_PopClipRect(draw);
     }
   }igEnd();
