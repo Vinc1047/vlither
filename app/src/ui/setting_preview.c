@@ -41,6 +41,7 @@ static bool preview_area(tenv* env, const char* id, int mode, float width, float
   ImDrawList_AddRectFilled(draw, at, end, usr->usrs.custom_menu_background ? igColorConvertFloat4ToU32((ImVec4){menu[0], menu[1], menu[2], 1}) : 0xff221c16, 0, 0);
   // The game's picture of this frame, of which this part holds the little world.
   float full_x = env->ctx->size[0], full_y = env->ctx->size[1];
+  usr->r->scene_image_wanted = true; // rendered off-screen this frame, even when empty or drawn direct
   if (full_x > 0 && full_y > 0)
     ImDrawList_AddImage(draw, (ImTextureRef){NULL, (ImTextureID)usr->viewport_widget.scene[env->ctx->current_frame]}, at, end,
                         (ImVec2){at.x / full_x, at.y / full_y}, (ImVec2){end.x / full_x, end.y / full_y}, 0xffffffff);

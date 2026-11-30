@@ -3,6 +3,7 @@
 #include "fun_background.h"
 #include "../localization.h"
 #include "redraw.h"
+#include "touch_controls.h"
 
 #include "../user.h"
 #include "../ui/social_ui.h"
@@ -2652,9 +2653,12 @@ void redraw(tenv* env) {
   usr->r->global.minimap_data_size = gdata->data.mmsz;
   usr->r->global.minimap_player_hidden = 0;
 
+  // While touch steers (a phone), the crosshair stands a little ahead of the snake, or under the steering finger.
+  float crosshair[2] = {env->ms->pos[0], env->ms->pos[1]};
+  touch_controls_aim(env, crosshair);
   if (mode->show_crosshair)
     spr_renderer_push(usr->r->cr,
-                      &(spr_instance){{env->ms->pos[0], env->ms->pos[1],
+                      &(spr_instance){{crosshair[0], crosshair[1],
                                        usrs->cursor_size, usrs->cursor_size},
                                       gdata->CURSOR_UV,
                                       {2, 2, 2, 1}});

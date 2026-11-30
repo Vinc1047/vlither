@@ -16,6 +16,10 @@ typedef struct _tcontext_swapchain_frame {
   VkImage image;
   VkImageView image_view;
   VkFramebuffer framebuffer;
+  // Only with window_depth.
+  VkImage depth;
+  VmaAllocation depth_memory;
+  VkImageView depth_view;
 } _tcontext_swapchain_frame;
 
 typedef struct tcontext {
@@ -47,6 +51,10 @@ typedef struct tcontext {
   // The same pass, but keeping what the window image already shows: it
   // continues a frame after tcontext_capture_point.
   VkRenderPass load_renderpass;
+  // The window passes also have a D16 depth attachment (cleared, never stored), so that the game's scene
+  // pipelines are compatible with them and the scene is drawn straight into the window. Android only, and
+  // only with an R8G8B8A8 swapchain (the scene's own format).
+  bool window_depth;
 
   VmaAllocator allocator;
 

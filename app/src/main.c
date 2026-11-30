@@ -555,16 +555,25 @@ void trender(tenv* env) {
     bool private_skin=usr->r->recording_skin;
     renderer_recording_pass(usr->r,private_skin);
     settings_benchmark_gpu_begin(env);
-    renderer_render(usr->r, ctx, background);
+    // Nothing in the scene (the menus): the window is just cleared to its colour, see renderer.h.
+    bool draw_scene = usr->r->scene_shown || private_skin, direct = usr->r->scene_direct;
+    usr->r->scene_was_empty = renderer_scene_empty(usr->r);
+    if((draw_scene&&!direct)||usr->r->scene_image_wanted)renderer_render(usr->r, ctx, background);
+    else if(direct)renderer_direct_prepare(usr->r, ctx);
     settings_benchmark_gpu_end(env);
     // old render method: the window was always cleared, and the scene drawn on it by the
     // interface as a blended picture (ui_viewport).
     // tcontext_clear(ctx, (vec4){0, 0, 0, 1.0f});
-    if (vlither_window_copy && renderer_window_copy_supported(ctx)) {
+    if (direct) {
+      tcontext_clear(ctx, background);
+      renderer_render_direct(usr->r, ctx);
+    } else if (draw_scene && vlither_window_copy && renderer_window_copy_supported(ctx)) {
       renderer_copy_to_window(usr->r, ctx);
       tcontext_continue(ctx);
-    } else {
+    } else if (draw_scene) {
       tcontext_clear(ctx, (vec4){0, 0, 0, 1.0f});
+    } else {
+      tcontext_clear(ctx, background);
     }
     bool private_identity = imgui_recording_identity_pending();
     imgui_recording_identity_show(true);
@@ -592,9 +601,12 @@ void trender(tenv* env) {
         vkCmdPipelineBarrier(ctx->frames[ctx->current_frame].cmd,
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT|VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT|VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,0,1,&replay,0,NULL,0,NULL);
-        renderer_recording_pass(usr->r,false);renderer_render(usr->r,ctx,background);
+        renderer_recording_pass(usr->r,false);if(!direct)renderer_render(usr->r,ctx,background);
       }
-      if(vlither_window_copy && renderer_window_copy_supported(ctx)) {
+      // Direct: no picture to draw again, the live scene goes straight onto the window once more.
+      if(direct) {
+        tcontext_clear(ctx, background); renderer_render_direct(usr->r, ctx);
+      } else if(vlither_window_copy && renderer_window_copy_supported(ctx)) {
         renderer_copy_to_window(usr->r, ctx); tcontext_continue(ctx);
       } else tcontext_clear(ctx, (vec4){0,0,0,1});
       imgui_recording_identity_show(false);

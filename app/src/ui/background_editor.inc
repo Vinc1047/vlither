@@ -101,7 +101,13 @@ static bool photo_open(const unsigned char* bytes, long size, const char* cut) {
 // A GIF or an MP4 is not cut: it is kept whole as the background (it moves), and 2 is returned.
 static int photo_choose(const char* path, float aspect, bool* image_flag, unsigned* revision) {
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-  wchar_t file[1024] = {0}, filter[256] = {0}; LocalizeNativeText("TEXT_BACKGROUND_FILE_TYPE", filter, 200); wcscpy(filter + wcslen(filter) + 1, L"*.png;*.jpg;*.jpeg;*.gif;*.mp4");
+  wchar_t file[1024] = {0}, filter[256] = {0}; LocalizeNativeText("TEXT_BACKGROUND_FILE_TYPE", filter, 200); 
+#ifdef __ANDROID__
+  wcscpy(filter + wcslen(filter) + 1, L"*.png;*.jpg;*.jpeg;*.gif"); // MP4 needs Windows' Media Foundation
+#else
+  wcscpy(filter + wcslen(filter) + 1, L"*.png;*.jpg;*.jpeg;*.gif;*.mp4");
+#endif
+ 
   OPENFILENAMEW dialog = {0}; dialog.lStructSize = sizeof(dialog); dialog.lpstrFile = file; dialog.nMaxFile = 1024; dialog.lpstrFilter = filter; dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!native_open_file(&dialog)) return CommDlgExtendedError() ? -1 : 0;
   FILE* f = _wfopen(file, L"rb"); if (!f) return -1;

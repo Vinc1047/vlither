@@ -29,7 +29,8 @@ void game_singleplayer_start(tenv* env,int bots,int smartness){
  server_set_incognito(false);practice_resume();env->usr->gdata.curr_screen=PLAYING;glfwSetTime(0);
 }
 static void play_incognito_status(tenv* env){if(!server_incognito())return;int stage=server_incognito_view_stage();const char* key=stage==1?"TEXT_INCOGNITO_VIEW_BIG":stage==2?"TEXT_INCOGNITO_VIEW_FAKE":"TEXT_INCOGNITO_VIEW_NORMAL";const char* text=LocalizeText(key);ImVec2 size;igCalcTextSize(&size,text,NULL,false,-1);ImDrawList_AddText_Vec2(igGetForegroundDrawList_ViewportPtr(igGetMainViewport()),(ImVec2){(env->ctx->size[0]-size.x)*.5f,igGetFontSize()+12},0xff85e0a0,text,NULL);}
-static void game_draw_overlay(tenv* env){user_settings* usrs=&env->usr->usrs;if(usrs->hide_ui_hotkey.active&&usrs->hide_ui_hotkey.mode==HIDE_UI_PARTLY){ui_overlay_laser(env);ui_overlay_minimap_only(env);}else if(usrs->hide_ui_hotkey.active){ui_overlay_laser(env);env->usr->r->global.minimap_opacity=0;}else ui_overlay(env);play_incognito_status(env);}
+// The Android client's joystick and buttons come first, so they stay with Hide UI on too.
+static void game_draw_overlay(tenv* env){user_settings* usrs=&env->usr->usrs;{snake* own=get_snake(&env->usr->gdata,env->usr->gdata.data.snake_id);touch_controls_frame(env,own&&!own->dead);}if(usrs->hide_ui_hotkey.active&&usrs->hide_ui_hotkey.mode==HIDE_UI_PARTLY){ui_overlay_laser(env);ui_overlay_minimap_only(env);}else if(usrs->hide_ui_hotkey.active){ui_overlay_laser(env);env->usr->r->global.minimap_opacity=0;}else ui_overlay(env);play_incognito_status(env);}
 static void singleplayer_loop(tenv* env){
  game_data* g=&env->usr->gdata;user_settings* u=&env->usr->usrs;
  if(!env->config.running){practice_pause();return;}

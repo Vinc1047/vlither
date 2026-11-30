@@ -3,8 +3,8 @@
 // sections, the clan's section list down the left (clan_nav, wider) and the chosen section on the right, drawn
 // by the same clan_section_body as the windowed dashboard.
 //
-// clan_fullscreen_view is chosen each time the clan page opens (clan_fullscreen_choose): full screen, unless the
-// player is in an active game, where the windowed page opens so the game stays in view. The View button on both
+// clan_fullscreen_view is chosen each time the clan page opens (clan_fullscreen_choose): always full screen, for
+// members and visitors alike (me NULL: the visitor's sections, Apply under the picture). The View button on both
 // pages (clan_fullscreen_toggle) switches it for that opening; a game starting under the full-screen page drops it
 // to the windowed one. The button carries the CLAN_FULLSCREEN_VIEW New bubble until acknowledged.
 static bool clan_fullscreen_view;
@@ -14,7 +14,7 @@ static bool clan_fullscreen_in_game(void){
 static void clan_fullscreen_choose(bool open,social_id team){
   static bool was_open,was_in_game;static social_id shown_team;bool in_game=clan_fullscreen_in_game();
   if(!open){was_open=false;return;}
-  if(!was_open||team!=shown_team)clan_fullscreen_view=!in_game;
+  if(!was_open||team!=shown_team)clan_fullscreen_view=true;
   else if(in_game&&!was_in_game)clan_fullscreen_view=false;
   was_open=true;shown_team=team;was_in_game=in_game;
 }
@@ -52,12 +52,12 @@ static const char* clan_fullscreen_section_key(int section,bool manager){
   }
   return "TEXT_CLAN_BDA5CE1B";
 }
-// One stat tile on the hero: an icon, a big value and its name; clicking it shows section (when >=0).
-// progress>=0 draws a thin bar along its bottom. Returns the tile's width.
-static void clan_fullscreen_tile(ImVec2 at,ImVec2 size,ImWchar icon,const char* value,const char* name,ImVec4 accent,float progress,int section){
+// One stat tile on the hero: an icon, a big value and its name; returns whether it was clicked (only when
+// clickable). progress>=0 draws a thin bar along its bottom. Also the claimable clan page's (clan_info_modern.inc).
+static bool clan_fullscreen_tile(ImVec2 at,ImVec2 size,ImWchar icon,const char* value,const char* name,ImVec4 accent,float progress,bool clickable){
   ImDrawList* draw=igGetWindowDrawList();igSetCursorScreenPos(at);igPushID_Ptr(name);
-  bool clicked=section>=0&&igInvisibleButton("##tile",size,0);if(section<0)igDummy(size);
-  bool hovered=section>=0&&igIsItemHovered(0);igPopID();
+  bool clicked=clickable&&igInvisibleButton("##tile",size,0);if(!clickable)igDummy(size);
+  bool hovered=clickable&&igIsItemHovered(0);igPopID();
   ImU32 ink=igColorConvertFloat4ToU32(accent);
   ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+size.x,at.y+size.y},hovered?0xd0302820:0xb0141010,10,0);
   ImDrawList_AddRect(draw,at,(ImVec2){at.x+size.x,at.y+size.y},(ink&0xffffff)|(hovered?0xc0000000:0x60000000),10,0,1.5f);
@@ -72,7 +72,7 @@ static void clan_fullscreen_tile(ImVec2 at,ImVec2 size,ImWchar icon,const char* 
   if(progress>=0){float x0=at.x+pad,x1=at.x+size.x-pad,y=at.y+size.y-pad*.6f;progress=fminf(1,fmaxf(0,progress));
     ImDrawList_AddRectFilled(draw,(ImVec2){x0,y-3},(ImVec2){x1,y},0x40ffffff,2,0);ImDrawList_AddRectFilled(draw,(ImVec2){x0,y-3},(ImVec2){x0+(x1-x0)*progress,y},ink,2,0);}
   if(hovered)igSetMouseCursor(ImGuiMouseCursor_Hand);
-  if(clicked)clan_section=section;
+  return clicked;
 }
 // What is shown enlarged over the page: 0 nothing, 1 the banner, 2 the picture.
 static int clan_fs_zoom;
@@ -92,23 +92,28 @@ static void clan_fullscreen_hero(const social_snapshot* d,const social_team* tea
   ImDrawList_AddRectFilledMultiColor(draw,(ImVec2){at.x,end.y-height*.45f},end,0x00100c0a,0x00100c0a,0xd0100c0a,0xd0100c0a);}
   else ImDrawList_AddRectFilledMultiColor(draw,at,end,0x90100c0a,0x20100c0a,0x20100c0a,0x90100c0a);
   ImDrawList_PopClipRect(draw);
+  clan_deco_backdrop(draw,at,end,team,true); // the clan's page effect (clan_decorations_ui.inc)
   ImDrawList_AddRect(draw,at,end,(ink&0xffffff)|0x80000000,12,0,1.5f);
   clan_banner_frame(team,at,end);
   // The website link in the top right corner, as on the windowed page.
   corner_link_button("clan",(unsigned)team->id,(ImVec2){at.x-8,at.y+8},room.x);
   // The picture as it is, with no frame; a clan without one gets its tag on a dark plate.
   // The player's own Activate Clan checkbox sits below the picture: the two are centred together.
-  const social_profile* self=social_get_profile(d,d->self_id);float check_h=self?igGetFrameHeight()+8:0;
+  // a visitor gets Apply in the checkbox's place
+  const social_profile* self=social_get_profile(d,d->self_id);float check_h=self||!me?igGetFrameHeight()+8:0;
   float side=fminf(112,height-56-check_h*.5f),pad=24;ImVec2 icon={at.x+pad,at.y+(height-side-check_h)*.5f};
   // Clicking the picture shows it enlarged (clan_fullscreen_zoom). The banner is checked at the end of the hero,
   // only where no label or control lies (labels[] and the items drawn over it).
   ImVec2 labels[5][2];int label_count=0;
   if(team->has_icon){igSetCursorScreenPos(icon);igSetNextItemAllowOverlap();if(igInvisibleButton("##clan_fs_icon",(ImVec2){side,side},0))clan_fs_zoom=2;if(igIsItemHovered(0))igSetMouseCursor(ImGuiMouseCursor_Hand);}
+  clan_deco_ring(draw,(ImVec2){icon.x+side*.5f,icon.y+side*.5f},side*.5f+2,team,true);
   if(team->has_icon)draw_picture(team->icon,64,64,icon,(ImVec2){side,side});
   else{ImDrawList_AddRectFilled(draw,icon,(ImVec2){icon.x+side,icon.y+side},0xc0201c18,13,0);char badge[24];snprintf(badge,sizeof(badge),"[%s]",team->tag[0]?team->tag:team->name);ImVec2 size;igCalcTextSize(&size,badge,NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){icon.x+(side-size.x)*.5f,icon.y+(side-size.y)*.5f},ink,badge,NULL);}
-  if(self){const char* text=LocalizeText("TEXT_ACTIVATE_CLAN");ImVec2 size;igCalcTextSize(&size,text,NULL,false,-1);
+  if(self&&me){const char* text=LocalizeText("TEXT_ACTIVATE_CLAN");ImVec2 size;igCalcTextSize(&size,text,NULL,false,-1);
     float w=igGetFrameHeight()+igGetStyle()->ItemInnerSpacing.x+size.x;
     igSetCursorScreenPos((ImVec2){fmaxf(at.x+8,icon.x+(side-w)*.5f),icon.y+side+8});clan_activate_checkbox(self,team,me);}
+  else if(!me){float w=action_width(LocalizeText(application_sent(d,team->id)?"TEXT_APPLICATION_SENT_96481B77":"TEXT_APPLY_31E392D1"));
+    igSetCursorScreenPos((ImVec2){fmaxf(at.x+8,icon.x+(side-w)*.5f),icon.y+side+8});clan_apply_button(d,team);}
   // The stat tiles: two rows of two on the right, as room allows.
   float tile_w=fminf(190,fmaxf(130,room.x*.11f)),tile_h=(height-pad*2-10)*.5f,gap=10;bool tiles=room.x>=side+pad*3+tile_w*2+gap+360;
   float text_right=tiles?end.x-pad-tile_w*2-gap-pad:end.x-pad;
@@ -117,8 +122,9 @@ static void clan_fullscreen_hero(const social_snapshot* d,const social_team* tea
   ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;
   float name_size=font*2.1f,y=icon.y+2;
   ImDrawList_PushClipRect(draw,(ImVec2){x,at.y},(ImVec2){text_right,end.y},true);
-  if(bold)ImDrawList_AddText_FontPtr(draw,bold,name_size,(ImVec2){x,y},0xffffffff,team->name,NULL,0,NULL);else ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},0xffffffff,team->name,NULL);
-  {ImVec2 size;if(bold)ImFont_CalcTextSizeA(&size,bold,name_size,FLT_MAX,0,team->name,NULL,NULL);else igCalcTextSize(&size,team->name,NULL,false,-1);labels[label_count][0]=(ImVec2){x,y};labels[label_count++][1]=(ImVec2){x+size.x,y+size.y};}
+  ImFont* name_font=clan_deco_font(team);if(!name_font)name_font=bold?bold:igGetFont();
+  clan_deco_name(draw,name_font,name_size,(ImVec2){x,y},team->name,0xffffffff,team);
+  {ImVec2 size;ImFont_CalcTextSizeA(&size,name_font,name_size,FLT_MAX,0,team->name,NULL,NULL);labels[label_count][0]=(ImVec2){x,y};labels[label_count++][1]=(ImVec2){x+size.x,y+size.y};}
   y+=name_size+6;
   char tag[40];snprintf(tag,sizeof(tag),team->tag_bracket||!team->tag[0]?"[%s]":"%s",team->tag[0]?team->tag:team->name);
   if(bold)ImDrawList_AddText_FontPtr(draw,bold,font*1.2f,(ImVec2){x,y},ink,tag,NULL,0,NULL);else ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},ink,tag,NULL);
@@ -128,7 +134,10 @@ static void clan_fullscreen_hero(const social_snapshot* d,const social_team* tea
    igCalcTextSize(&size,tag,NULL,false,-1);igSetCursorScreenPos((ImVec2){x+size.x*1.2f+10,y+font*.1f});clan_level_pill(team->level);
    if(team->level>0&&!team->pending_review&&igIsItemHovered(0)){igSetMouseCursor(ImGuiMouseCursor_Hand);if(igIsItemClicked(0))clan_section=CLAN_LEVEL;}}
   y+=font*1.2f+10;
-  char facts[240],role[64];snprintf(role,sizeof(role),LocalizeText("TEXT_YOUR_ROLE_ADCF4C40"),role_label(me->role));
+  char facts[240],role[128];
+  if(me)snprintf(role,sizeof(role),LocalizeText("TEXT_YOUR_ROLE_ADCF4C40"),role_label(me->role));
+  else{social_id owner=team->owner;for(size_t i=0;!owner&&i<d->membership_count;i++)if(d->memberships[i].team_id==team->id&&d->memberships[i].role==SOCIAL_CREATOR)owner=d->memberships[i].user_id;
+    snprintf(role,sizeof(role),"%s: %s",LocalizeText("TEXT_CLAN_OWNER_67821461"),owner?name_of(d,owner):"-");}
   if(team->region>0&&team->region<SOCIAL_REGIONS)snprintf(facts,sizeof(facts),"%s %s   \xc2\xb7   %s",region_globes[team->region],LocalizeText(region_names[team->region]),role);
   else snprintf(facts,sizeof(facts),"%s",role);
   ImDrawList_PushClipRect(draw,(ImVec2){x,at.y},(ImVec2){text_right,end.y},true);ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},0xffc8d0d8,facts,NULL);ImDrawList_PopClipRect(draw);
@@ -148,14 +157,17 @@ static void clan_fullscreen_hero(const social_snapshot* d,const social_team* tea
     bool suspended=social_is_suspended(me);float tx=end.x-pad-tile_w*2-gap,ty=at.y+pad;char value[48];
     int members=team_members(d,team->id);
     if(team->member_limit>0)snprintf(value,sizeof(value),"%d / %d",members,team->member_limit);else snprintf(value,sizeof(value),"%d",members);
-    clan_fullscreen_tile((ImVec2){tx,ty},(ImVec2){tile_w,tile_h},0xe972,value,LocalizeText("TEXT_MEMBERS_1044A4C0"),accent,-1,suspended?-1:CLAN_MEMBERS);
+    if(clan_fullscreen_tile((ImVec2){tx,ty},(ImVec2){tile_w,tile_h},0xe972,value,LocalizeText("TEXT_MEMBERS_1044A4C0"),accent,-1,!suspended&&(me||!team->hide_members)))clan_section=CLAN_MEMBERS;
     snprintf(value,sizeof(value),"%d",team->level>0?team->level:0);
     float progress=team->next_xp>team->level_xp?(float)(team->xp-team->level_xp)/(float)(team->next_xp-team->level_xp):(team->level>0?1:-1);
-    clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty},(ImVec2){tile_w,tile_h},0xe9d9,value,LocalizeText("TEXT_CLAN_LEVEL_TAB"),(ImVec4){.88f,.62f,.16f,1},progress,team->pending_review?-1:CLAN_LEVEL);
+    if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty},(ImVec2){tile_w,tile_h},0xe9d9,value,LocalizeText("TEXT_CLAN_LEVEL_TAB"),(ImVec4){.88f,.62f,.16f,1},progress,!team->pending_review))clan_section=CLAN_LEVEL;
     snprintf(value,sizeof(value),"%d",clan_active_events(d,team->id));
-    clan_fullscreen_tile((ImVec2){tx,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe953,value,LocalizeText("TEXT_EVENT_TAB"),(ImVec4){.45f,.75f,1,1},-1,CLAN_EVENTS);
-    snprintf(value,sizeof(value),fmod(team->stash,1)?"%.1f":"%.0f",team->stash);
-    clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe93a,value,LocalizeText("TEXT_CLAN_STORE"),(ImVec4){.45f,.9f,.55f,1},-1,suspended?-1:CLAN_STORE);
+    if(clan_fullscreen_tile((ImVec2){tx,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe953,value,LocalizeText("TEXT_EVENT_TAB"),(ImVec4){.45f,.75f,1,1},-1,true))clan_section=CLAN_EVENTS;
+    if(me){snprintf(value,sizeof(value),fmod(team->stash,1)?"%.1f":"%.0f",team->stash);
+      if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe93a,value,LocalizeText("TEXT_CLAN_STORE"),(ImVec4){.45f,.9f,.55f,1},-1,!suspended))clan_section=CLAN_STORE;}
+    else{// a visitor has no store: its place on Top Clans instead, leading to Stats
+      char key[12];int rank=0;snprintf(key,sizeof(key),"t%u",(unsigned)team->id);clan_stats_entry(key,&rank);if(rank)snprintf(value,sizeof(value),"#%d",rank);else snprintf(value,sizeof(value),"-");
+      if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe99e,value,LocalizeText("TEXT_CLAN_PERIOD_RANK"),(ImVec4){1,.82f,.3f,1},-1,!team->pending_review))clan_section=CLAN_STATS;}
   }
   // The banner enlarges on a click anywhere on the hero but its labels and controls (the level pill, tiles,
   // website link and playing members are items, so any hovered item keeps the click).
@@ -163,6 +175,8 @@ static void clan_fullscreen_hero(const social_snapshot* d,const social_team* tea
     bool on_label=false;for(int i=0;i<label_count;i++)if(igIsMouseHoveringRect(labels[i][0],labels[i][1],true))on_label=true;
     if(!on_label){igSetMouseCursor(ImGuiMouseCursor_Hand);if(igIsMouseClicked_Bool(0,false))clan_fs_zoom=1;}
   }
+  {ImVec2 middle={icon.x+side*.5f,icon.y+side*.5f};clan_deco_ring(draw,middle,side*.5f+2,team,false);}
+  clan_deco_backdrop(draw,at,end,team,false);
   igSetCursorScreenPos(at);igDummy((ImVec2){room.x,height});
 }
 // The enlarged banner or picture over a dimmed page. A click anywhere or Escape closes it.
@@ -189,7 +203,28 @@ static bool clan_fullscreen_zoom(const social_team* team){
   igPopStyleColor(1);igPopStyleVar(2);
   return shown;
 }
+// A visitor's sections (not a member): Members unless hidden, Stats and Level unless the clan waits for review,
+// and Events, as the windowed preview has them.
+static void clan_visitor_nav(const social_team* team){
+  bool open[CLAN_SECTIONS]={0};open[CLAN_MEMBERS]=!team->hide_members;open[CLAN_STATS]=open[CLAN_LEVEL]=!team->pending_review;open[CLAN_EVENTS]=true;
+  if(!open[clan_section])clan_section=open[CLAN_MEMBERS]?CLAN_MEMBERS:open[CLAN_STATS]?CLAN_STATS:CLAN_EVENTS;
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,6);
+  ui_social_begin_child("clan_nav",(ImVec2){igGetFontSize()*clan_nav_em,0},ImGuiChildFlags_Borders,0);
+  if(open[CLAN_MEMBERS])clan_nav_item(CLAN_MEMBERS,0xe972,"TEXT_MEMBERS_1044A4C0",0,0,0);
+  if(open[CLAN_STATS])clan_nav_item(CLAN_STATS,0xe99e,"TEXT_CLAN_STATS_TAB",0,0,0);
+  if(open[CLAN_LEVEL])clan_nav_item(CLAN_LEVEL,0xe9d9,"TEXT_CLAN_LEVEL_TAB",0,0,0);
+  clan_nav_item(CLAN_EVENTS,0xe953,"TEXT_EVENT_TAB",0,0,0);
+  igEndChild();igPopStyleVar(1);igPopStyleColor(1);
+}
+static void clan_visitor_body(const social_snapshot* d,const social_team* team){
+  if(clan_section==CLAN_MEMBERS)clan_member_cards(d,team->id);
+  if(clan_section==CLAN_STATS)clan_stats_view(d,team);
+  if(clan_section==CLAN_LEVEL)draw_clan_level(team);
+  if(clan_section==CLAN_EVENTS)draw_clan_events(d,team,NULL);
+  igDummy((ImVec2){0,0});
+}
 // The whole page. Back (or Escape) closes it like the window's X; the test switch goes back to the window.
+// me NULL: a visitor's page.
 static void draw_clan_fullscreen(const social_snapshot* d,const social_team* team,const social_membership* me,bool* settings_visible){
   ImGuiViewport* viewport=igGetMainViewport();igSetNextWindowPos(viewport->WorkPos,ImGuiCond_Always,(ImVec2){0,0});igSetNextWindowSize(viewport->WorkSize,ImGuiCond_Always);
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){20,14}));
@@ -209,22 +244,23 @@ static void draw_clan_fullscreen(const social_snapshot* d,const social_team* tea
     // The top bar: Back, the clan's name as a breadcrumb, and the view switch on the right.
     char back[128];snprintf(back,sizeof(back),"  %s###clan_fs_back",LocalizeText("TEXT_BACK_76900F1B"));
     if(igButton(back,(ImVec2){0,0}))dashboard_open=false;
-    igSameLine(0,14);igAlignTextToFramePadding();igTextDisabled("%s  \xe2\x80\xba  %s",LocalizeText("TEXT_TEAM_DASHBOARD_F51E1464"),LocalizeText(clan_fullscreen_section_key(clan_section,me->role!=SOCIAL_MEMBER&&!social_is_suspended(me))));
+    bool manager=me&&me->role!=SOCIAL_MEMBER&&!social_is_suspended(me);
+    igSameLine(0,14);igAlignTextToFramePadding();igTextDisabled("%s  \xe2\x80\xba  %s",LocalizeText("TEXT_TEAM_DASHBOARD_F51E1464"),LocalizeText(clan_fullscreen_section_key(clan_section,manager)));
     {float w=clan_fullscreen_toggle_width();igSameLine(0,8);ImVec2 room;igGetContentRegionAvail(&room);if(room.x>w)igSetCursorPosX(igGetCursorPosX()+room.x-w);clan_fullscreen_toggle();}
     igSpacing();
     clan_fullscreen_hero(d,team,me);
     igSpacing();igSpacing();
     // The section list on the left (wider than in the window), the chosen section in a card on the right.
-    clan_nav_em=14;igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){10,10}));clan_nav(d,team,me);igPopStyleVar(1);clan_nav_em=11;
+    clan_nav_em=14;igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){10,10}));if(me)clan_nav(d,team,me);else clan_visitor_nav(team);igPopStyleVar(1);clan_nav_em=11;
     igSameLine(0,16);
     igPushStyleColor_Vec4(ImGuiCol_ChildBg,glass_card);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,10);igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){22,16}));
     ui_social_begin_child("##clan_fs_section",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0);
     igPopStyleVar(2);igPopStyleColor(1);
     {ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize*1.3f);
-     igTextUnformatted(LocalizeText(clan_fullscreen_section_key(clan_section,me->role!=SOCIAL_MEMBER&&!social_is_suspended(me))),NULL);if(bold)igPopFont();}
+     igTextUnformatted(LocalizeText(clan_fullscreen_section_key(clan_section,manager)),NULL);if(bold)igPopFont();}
     igSeparator();igSpacing();
     igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){0,0,0,0});ui_social_begin_child("##clan_fs_section_body",(ImVec2){0,0},0,0);igPopStyleColor(1);
-    clan_section_body(d,team,me,settings_visible);
+    if(me)clan_section_body(d,team,me,settings_visible);else clan_visitor_body(d,team);
     igEndChild();
     igEndChild();
     draw_clan_activation_popup();// The confirmation of the hero's Activate Clan checkbox.

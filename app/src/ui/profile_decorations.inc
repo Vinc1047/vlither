@@ -1,4 +1,5 @@
-static bool decoration_item(int kind){return kind>=10000&&kind<11024;}
+// Single decorations are 10000-19999 (built-in, illustrated, extra sets); packs start at 20000 (backend decorationPackFirstID).
+static bool decoration_item(int kind){return kind>=10000&&kind<20000;}
 
 static void decoration_sample(ImDrawList* draw,ImVec2 at,ImVec2 end,int id,int category,int variant,const int* palette);
 static const social_decoration* decoration_find(const social_snapshot* d,int id){

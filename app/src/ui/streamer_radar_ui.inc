@@ -17,7 +17,12 @@ static void radar_new_bubble(const char* key){
  }
 }
 // Open to every player since 2026-11-22 (it was a developer tool, community_role >= 3, before).
-static bool radar_allowed(const social_snapshot* d){(void)d;return true;}
+// Signed in only (2026-11-29). Never on Android: there is no WebView2 to play the stream in.
+#ifdef __ANDROID__
+static bool radar_allowed(const social_snapshot* d){(void)d;return false;}
+#else
+static bool radar_allowed(const social_snapshot* d){return d&&d->available&&service.session.user_id;}
+#endif
 static radar_region radar_region_of(const user_settings* s){return (radar_region){s->radar_corner,s->radar_size,s->radar_x,s->radar_y,s->radar_custom_size,s->radar_dot_custom?s->radar_dot[0]<<16|s->radar_dot[1]<<8|s->radar_dot[2]:-1};}
 // Picking the dot's colour: the next click on the minimap preview takes it.
 static bool radar_picking;
@@ -449,6 +454,7 @@ static void radar_speaker(ImDrawList* draw,ImVec2 centre,float size,bool muted,b
 // Its right end, past a thin line, is a speaker in the same button: a click there mutes or unmutes their stream.
 // Uses the rendered minimap's rectangle, converted from framebuffer into ImGui coordinates.
 static void streamer_radar_minimap_button(tenv* env){
+ if(!radar_allowed(social_service_get(&service)))return;
  if(!env||!env->ctx||!env->usr||!env->usr->r||env->usr->gdata.curr_screen!=PLAYING||env->usr->gdata.conn!=CONNECTED)return;
  // The inactive shortcut is compact and translucent, and remains available without a minimap.
  if(!streamer_radar_running()||env->usr->r->global.minimap_circ[2]<=0){
@@ -546,7 +552,7 @@ static void streamer_radar_minimap_marker(tenv* env){
 }
 
 // The party's Streamer Radar (backend party_cards.go, 2026-11-23). The host's client passes where the radar sees the
-// streamer (their minimap's -1..1, sent as 0..1) to the party about four times a second, and one "off" when it stops;
+// streamer (their minimap's -1..1, sent as 0..1) to the party about four times a second, or an empty position while searching;
 // every other member draws that dot on their own minimap while they play on the host's server, with the streamer's
 // name, and the party box says "Following <streamer>".
 static const social_party* party_radar_of(const social_snapshot* d){
@@ -554,14 +560,15 @@ static const social_party* party_radar_of(const social_snapshot* d){
  if(!p||!p->radar_channel[0]||!p->radar_at||time(NULL)-p->radar_at>=15)return NULL;return p;
 }
 static void party_radar_relay(tenv* env){
- static uint64_t last_ms;static bool sharing;
+ static uint64_t last_ms;static bool sharing,had_position;
  const social_snapshot* d=social_service_get(&service);const social_party* party=user_party(d,d->self_id);
  bool host=party&&party->host==d->self_id;const streamer_radar_result* r=streamer_radar_get();
- bool on=host&&streamer_radar_running()&&r->found&&radar_channel[0]&&env&&env->usr&&env->usr->gdata.conn==CONNECTED;
+ bool on=host&&streamer_radar_running()&&radar_channel[0]&&env&&env->usr&&env->usr->gdata.conn==CONNECTED;
  if(!on){if(sharing&&host)run((social_command){.action=SOCIAL_PARTY_RADAR,.value=0});sharing=false;return;}
- uint64_t now=mg_millis();if(sharing&&now-last_ms<250)return;last_ms=now;sharing=true;
- char who[96],where[48];snprintf(who,sizeof(who),"%s:%s",radar_platform[0]?radar_platform:"twitch",radar_channel);
- float x=fminf(1,fmaxf(0,(r->x+1)*.5f)),y=fminf(1,fmaxf(0,(r->y+1)*.5f));snprintf(where,sizeof(where),"%.4f,%.4f",x,y);
+ uint64_t now=mg_millis();if(sharing&&had_position==r->found&&now-last_ms<(r->found?250:5000))return;
+ last_ms=now;sharing=true;had_position=r->found;
+ char who[96],where[48]="";snprintf(who,sizeof(who),"%s:%s",radar_platform[0]?radar_platform:"twitch",radar_channel);
+ if(r->found){float x=fminf(1,fmaxf(0,(r->x+1)*.5f)),y=fminf(1,fmaxf(0,(r->y+1)*.5f));snprintf(where,sizeof(where),"%.4f,%.4f",x,y);}
  run((social_command){.action=SOCIAL_PARTY_RADAR,.value=1,.text=who,.code=where});
 }
 static void party_radar_marker(tenv* env){

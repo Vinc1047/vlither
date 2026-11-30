@@ -19,6 +19,16 @@ static void deco_hover(const social_snapshot* d,const social_decoration* const* 
     ImDrawList_AddRectFilled(draw,lo,hi,0xff281c18,8,0);decoration_sample(draw,lo,hi,items[i]->id,items[i]->category,items[i]->variant,items[i]->palette);}
   int rows=(count+columns-1)/columns;igDummy((ImVec2){columns*w+(columns-1)*6,rows*h+(rows-1)*6});igTextUnformatted(name,NULL);igEndTooltip();
 }
+// Tiers (backend decoration_pricing.go): the chest rarity names and colours.
+static const char* deco_tier_name(int tier){static const char* const n[4]={"Common","Rare","Epic","Legendary"};return tier>=1&&tier<=4?LocalizeLegacyText(n[tier-1]):"";}
+static ImU32 deco_tier_color(int tier){static const ImU32 c[4]={0xffccc2b8,0xffffa34f,0xffff6bb8,0xff2eb0ff};return tier>=1&&tier<=4?c[tier-1]:0;}
+// A small tier label on a preview's top-left corner.
+static void deco_tier_tag(ImDrawList* draw,ImVec2 at,int tier){
+  if(tier<1||tier>4)return;const char* name=deco_tier_name(tier);float size=igGetFontSize()*.8f;ImVec2 ts;igCalcTextSize(&ts,name,NULL,false,-1);ts.x*=.8f;ts.y*=.8f;
+  ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+ts.x+8,at.y+ts.y+4},0xc0101010,4,0);
+  ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){at.x+4,at.y+2},deco_tier_color(tier),name,NULL,0,NULL);
+}
+static void store_deco_open(int category); // store_ui.inc
 // One card: the preview, the name and the price (or Owned / Equipped). True when clicked.
 static bool deco_card(const social_snapshot* d,const social_decoration* const* items,int count,const char* name,const char* foot,ImU32 foot_color,bool selected,int id){
   igPushID_Int(id);ImVec2 at;igGetCursorScreenPos(&at);bool clicked=igInvisibleButton("##deco_card",(ImVec2){DECO_CARD_W,DECO_CARD_H},0);bool hovered=igIsItemHovered(0);igPopID();
@@ -26,7 +36,7 @@ static bool deco_card(const social_snapshot* d,const social_decoration* const* i
   ImDrawList_AddRectFilled(draw,at,end,igColorConvertFloat4ToU32(igGetStyle()->Colors[hovered?ImGuiCol_ButtonHovered:ImGuiCol_ChildBg]),8,0);
   ImDrawList_AddRect(draw,at,end,selected?0xffffa04c:hovered?0x80ffffff:0x30ffffff,8,0,selected?2:1);
   ImVec2 lo={at.x+5,at.y+5},hi={end.x-5,at.y+66};ImDrawList_AddRectFilled(draw,lo,hi,0xff281c18,6,0);
-  if(count==1)decoration_sample(draw,lo,hi,items[0]->id,items[0]->category,items[0]->variant,items[0]->palette);
+  if(count==1){decoration_sample(draw,lo,hi,items[0]->id,items[0]->category,items[0]->variant,items[0]->palette);deco_tier_tag(draw,(ImVec2){lo.x+3,lo.y+3},items[0]->tier);}
   else for(int i=0;i<count&&i<4;i++){float w=(hi.x-lo.x-2)/2,h=(hi.y-lo.y-2)/2;ImVec2 a={lo.x+(i%2)*(w+2),lo.y+(i/2)*(h+2)};decoration_sample(draw,a,(ImVec2){a.x+w,a.y+h},items[i]->id,items[i]->category,items[i]->variant,items[i]->palette);}
   ImDrawList_PushClipRect(draw,(ImVec2){at.x+6,at.y},(ImVec2){end.x-6,end.y},true);
   ImDrawList_AddText_Vec2(draw,(ImVec2){at.x+7,at.y+71},igGetColorU32_Col(ImGuiCol_Text,1),name,NULL);
@@ -39,18 +49,39 @@ static int deco_columns(void){ImVec2 room;igGetContentRegionAvail(&room);int n=(
 static void deco_foot(const social_snapshot* d,const social_decoration* x,char* out,size_t size,ImU32* color){
   if(deco_equipped(d,x)){snprintf(out,size,"%s",LocalizeLegacyText("Equipped"));*color=0xffffd0b4;}
   else if(deco_owned(x)){snprintf(out,size,"%s",LocalizeLegacyText("Owned"));*color=0xffc2f09f;}
-  else{static const char* const needs[]={"","Verified","VIP","Permanent VIP"};snprintf(out,size,"%d %s%s%s",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"QP"),x->requirement>0&&x->requirement<=3?" · ":"",x->requirement>0&&x->requirement<=3?LocalizeLegacyText(needs[x->requirement]):"");*color=0xff7ad2ff;}
+  else{static const char* const needs[]={"","Verified","VIP","Permanent VIP"};snprintf(out,size,"%d %s%s%s",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),x->requirement>0&&x->requirement<=3?" · ":"",x->requirement>0&&x->requirement<=3?LocalizeLegacyText(needs[x->requirement]):"");*color=0xff7ad2ff;}
+}
+// Generic groups (user, 2026-11-30): the decorations of a kind that are in no pack, shown on the Packs page as one
+// group per kind. Not sold as a pack: a group's card opens its kind's page showing only those (deco_generic).
+static int deco_generic;
+static bool deco_in_pack(const social_snapshot* d,int id){for(size_t i=0;i<d->decoration_pack_count;i++)for(int k=0;k<4;k++)if(d->decoration_packs[i].items[k]==id)return true;return false;}
+static bool deco_for_sale(const social_decoration* x){return x->available&&x->target!=SOCIAL_DECORATION_FOR_CLANS;}
+static int deco_generic_items(const social_snapshot* d,int category,const social_decoration** out,int max){
+  int n=0;for(size_t i=0;i<d->decoration_count;i++){const social_decoration* x=&d->decorations[i];if(x->category==category&&deco_for_sale(x)&&!deco_in_pack(d,x->id)){if(n<max&&out)out[n]=x;n++;}}return n;
+}
+static const char* deco_generic_name(int category){static const char* const n[4]={"Generic Avatars","Generic Cards","Generic Name Fonts","Generic Profiles"};return LocalizeLegacyText(n[(category-1)&3]);}
+static void deco_generic_cards(const social_snapshot* d,int columns){
+  int shown=0;for(int k=1;k<=4;k++)shown+=deco_generic_items(d,k,NULL,0)>0;if(!shown)return;
+  igSpacing();igSeparatorText(LocalizeLegacyText("Generic"));
+  igTextDisabled("%s",LocalizeLegacyText("Decorations that are in no pack, by kind. Bought one by one."));
+  int n=0;for(int k=1;k<=4;k++){const social_decoration* items[4];int total=deco_generic_items(d,k,items,4);if(!total)continue;
+    if(n%columns)igSameLine(0,8);n++;char foot[48];snprintf(foot,sizeof(foot),total==1?LocalizeLegacyText("%d item"):LocalizeLegacyText("%d items"),total);
+    if(deco_card(d,items,total<4?total:4,deco_generic_name(k),foot,0xffb0b0b0,false,-k)){deco_generic=k;store_deco_open(k);}}
 }
 // The store's grid for one kind (category 1-4) or the packs (5).
 static void deco_store_grid(const social_snapshot* d,int category){
   int columns=deco_columns(),n=0;
+  if(category!=deco_generic)deco_generic=0;
+  // Showing a generic group: say so, with the way back to the whole kind.
+  if(deco_generic){igAlignTextToFramePadding();igTextColored((ImVec4){.8f,.8f,.85f,1},"%s",deco_generic_name(deco_generic));igSameLine(0,10);if(igSmallButton(LocalizeLegacyText("Show all")))deco_generic=0;igSpacing();}
   if(category==5){
     for(size_t i=0;i<d->decoration_pack_count;i++){const social_decoration_pack* x=&d->decoration_packs[i];const social_decoration* items[4];int count=0;
       for(int k=0;k<4;k++){const social_decoration* item=x->items[k]?decoration_find(d,x->items[k]):NULL;if(item)items[count++]=item;}
       if(!count)continue;if(n%columns)igSameLine(0,8);n++;
-      char foot[48];snprintf(foot,sizeof(foot),"%d %s  ·  %d",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"QP"),count);
+      char foot[48];snprintf(foot,sizeof(foot),"%d %s  ·  %d",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),count);
       if(deco_card(d,items,count,x->name,foot,0xff7ad2ff,deco_drawer.kind==2&&deco_drawer.id==x->id,x->id)){bool same=deco_drawer.kind==2&&deco_drawer.id==x->id;deco_drawer.kind=same?0:2;deco_drawer.id=same?0:x->id;}}
-  }else for(size_t i=0;i<d->decoration_count;i++){const social_decoration* x=&d->decorations[i];if(x->category!=category||!x->available)continue;
+    deco_generic_cards(d,columns);
+  }else for(size_t i=0;i<d->decoration_count;i++){const social_decoration* x=&d->decorations[i];if(x->category!=category||!deco_for_sale(x)||(deco_generic&&deco_in_pack(d,x->id)))continue;
     if(n%columns)igSameLine(0,8);n++;char foot[48];ImU32 color;deco_foot(d,x,foot,sizeof(foot),&color);
     if(deco_card(d,&x,1,x->name,foot,color,deco_drawer.kind==1&&deco_drawer.id==x->id,x->id)){bool same=deco_drawer.kind==1&&deco_drawer.id==x->id;deco_drawer.kind=same?0:1;deco_drawer.id=same?0:x->id;}}
   if(!n)igTextDisabled("%s",LocalizeLegacyText("No decorations available"));

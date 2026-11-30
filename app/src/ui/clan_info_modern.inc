@@ -1,29 +1,12 @@
-// Fullscreen claimable-clan page. The original renderer remains available above.
+// Fullscreen claimable-clan page, built like the Vlither-Social clan page (clan_fullscreen.inc): a hero with the
+// banner, picture, name, tags and stat tiles, a section list on the left and the chosen section in a card. Included
+// by social_ui.c after clan_fullscreen.inc. The original renderer (clan_info_popup_classic) stays one click away.
 static void clan_info_card_begin(const char* id,ImVec2 size){
  igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){.105f,.135f,.16f,1});
  igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,8);igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){16,14}));
  ui_social_begin_child(id,size,ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0);
 }
 static void clan_info_card_end(void){igEndChild();igPopStyleVar(2);igPopStyleColor(1);}
-static void clan_info_overview(const clan_board_entry* e){
- igSeparatorText(LocalizeText("TEXT_BOARD_TOP_CLANS"));
- // Values have a measured fixed width. Proportional auto-sizing treats their
- // right-aligned cursor as content width and progressively squeezes the labels.
- float value_width=0;const long long values[]={e->points,e->total_score,e->today_score,e->players,e->score_50k,e->score_100k,e->score_300k,e->best};
- for(int k=0;k<8;k++){char text[32];ImVec2 size;clan_dotted_number(values[k],text,sizeof(text));igCalcTextSize(&size,text,NULL,false,-1);value_width=fmaxf(value_width,size.x);}
- if(igBeginTable("##clan_overview",2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0)){
-  igTableSetupColumn("##label",ImGuiTableColumnFlags_WidthStretch,1,0);
-  igTableSetupColumn("##value",ImGuiTableColumnFlags_WidthFixed,value_width+igGetStyle()->CellPadding.x*2,0);
-  char text[32];snprintf(text,sizeof(text),"%d",e->points);profile_stat("TEXT_TOP_CLANS_POINTS",text);clan_points_hover(e);
-  clan_dotted_number(e->total_score,text,sizeof(text));igPushStyleColor_Vec4(ImGuiCol_Text,clan_score_color(e->total_score));profile_stat("TEXT_TOP_CLANS_TOTAL_SCORE",text);igPopStyleColor(1);
-  clan_dotted_number(e->today_score,text,sizeof(text));igPushStyleColor_Vec4(ImGuiCol_Text,clan_score_color(e->today_score));profile_stat("TEXT_TOP_CLANS_TODAY_SCORE",text);igPopStyleColor(1);
-  snprintf(text,sizeof(text),"%d",e->players);profile_stat("TEXT_TOP_CLANS_TRACKED",text);
-  const int counts[]={e->score_50k,e->score_100k,e->score_300k};const char* keys[]={"TEXT_PROFILE_50K","TEXT_PROFILE_100K","TEXT_PROFILE_300K"};const ImVec4 colors[]={{.8f,.5f,.3f,1},{.78f,.81f,.85f,1},{.4f,.82f,1,1}};
-  for(int k=0;k<3;k++){snprintf(text,sizeof(text),"%d",counts[k]);igPushStyleColor_Vec4(ImGuiCol_Text,colors[k]);profile_stat(keys[k],text);igPopStyleColor(1);}
-  snprintf(text,sizeof(text),"%d",e->best);profile_stat("TEXT_BEST_SCORE_603E8742",text);igEndTable();
- }
- clan_points_popup();
-}
 static void clan_info_milestones(const social_snapshot* d,const clan_board_entry* entry,int* period,int region,long long day){
  static int mark=50000,draft=50000;static double changed_at=-1;
  const int marks[]={50000,100000,150000,200000,300000};
@@ -51,86 +34,111 @@ static void clan_info_milestones(const social_snapshot* d,const clan_board_entry
  if(changed_at>=0&&igGetTime()-changed_at>=1){if(draft>=1&&draft<=1000000000)mark=draft;changed_at=-1;}
  if(draft<1||draft>1000000000)centered_heading(LocalizeText("TEXT_CLAN_CUSTOM_GOAL_RANGE"),(ImVec4){1,.65f,.25f,1});
  clan_info_card_end();if(side_by_side)igEndTable();
- const clan_players* list=clan_milestone_players_want(entry->key,*period,region,day,mark);
- static char expanded[64],context[128];char current[128];snprintf(current,sizeof(current),"%s/%d/%d/%lld/%d",entry->key,*period,region,day,mark);
- if(strcmp(current,context)){snprintf(context,sizeof(context),"%s",current);expanded[0]=0;}
  igSpacing();
- ui_social_begin_child("##clan_milestones",(ImVec2){0,0},0,0);
- ImVec4 muted={.65f,.7f,.75f,1};
- if(!list->answered)centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"),muted);
- else if(!list->count)centered_heading(LocalizeText("TEXT_PERMANENT_GAMES_NONE"),muted);
- else{
-  char count[96];snprintf(count,sizeof(count),LocalizeText("TEXT_CLAN_MILESTONE_PLAYERS"),mark,list->total);igTextUnformatted(count,NULL);igSpacing();
-  for(int i=0;i<list->count;i++){
-   const clan_player* p=&list->list[i];bool open=!strcmp(expanded,p->key);igPushID_Str(p->key);
-   const social_profile* profile=p->account?social_get_profile(d,p->account):NULL;
-   const char* shown=p->reserved&&p->reserved_name[0]?p->reserved_name:profile?profile->name:p->name;
-   igPushStyleVar_Vec2(ImGuiStyleVar_CellPadding,(ImVec2){10,7});
-   if(igBeginTable("##milestone_player",3,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_PadOuterX,(ImVec2){0,0},0)){
-    igTableSetupColumn("##expand",ImGuiTableColumnFlags_WidthFixed,igGetFrameHeight(),0);igTableSetupColumn("##player",ImGuiTableColumnFlags_WidthStretch,1,0);igTableSetupColumn("##summary",ImGuiTableColumnFlags_WidthFixed,igGetFontSize()*11,0);
-    igTableNextRow(0,igGetTextLineHeight()*2+14);igTableSetBgColor(ImGuiTableBgTarget_RowBg0,(i&1)?0x0cffffff:0x13000000,-1);igTableSetColumnIndex(0);
-    igBeginDisabled(p->other);if(igSmallButton(open?"-##expand":"+##expand")){snprintf(expanded,sizeof(expanded),"%s",open?"":p->key);open=!open;}igEndDisabled();
-    igTableSetColumnIndex(1);
-    if(igSelectable_Bool(shown,false,0,(ImVec2){0,igGetTextLineHeight()})&&!p->other){
-     if(p->account){social_open=true;open_profile(p->account);}
-     else{memset(&unclaimed_entry,0,sizeof(unclaimed_entry));unclaimed_entry.reserved=p->reserved;snprintf(unclaimed_entry.name,sizeof(unclaimed_entry.name),"%s",p->name);unclaimed_requested=true;}
-    }
-    if(igIsItemHovered(0))igSetMouseCursor(ImGuiMouseCursor_Hand);
-    if(p->account&&p->handle[0])igTextDisabled("@%s",p->handle);else igTextDisabled("%s",LocalizeText(p->reserved?"TEXT_TOP_SCORES_UNCLAIMED":"TEXT_TOP_SCORES_UNREGISTERED"));
-    igTableSetColumnIndex(2);igText(LocalizeText("TEXT_CLAN_MILESTONE_COUNT"),p->games);char best[32];clan_dotted_number(p->best,best,sizeof(best));igTextColored(clan_score_color(p->best),"%s",best);igEndTable();
-   }
-   igPopStyleVar(1);
-   if(open){
-    const clan_contributions* detail=clan_milestone_games_want(list,p->key,mark);
-    if(!detail->answered)centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"),muted);
-    else{static score_tree_row rows[CLAN_CONTRIBUTIONS_MAX];for(int k=0;k<detail->count;k++)rows[k]=(score_tree_row){detail->games[k].name,detail->games[k].score,detail->games[k].at,detail->games[k].flagged?&detail->games[k].flags:NULL};ImVec2 at;igGetCursorScreenPos(&at);score_tree(d,rows,detail->count,at.x+20,at.y,p->account,p->reserved,true,false,false);if(detail->refreshing)igTextDisabled("...");else if(detail->count<detail->total&&detail->count<CLAN_CONTRIBUTIONS_MAX&&load_more_button())clan_contributions_more();}
-    igSpacing();
-   }
-   igPopID();
-  }
+ clan_milestone_list(d,"##clan_milestones",entry->key,*period,region,day,mark,0);
+}
+// The claimable page's sections; ids apart from the clan page's in clan_nav_row.
+enum {CLAN_INFO_STATS,CLAN_INFO_MILESTONES};
+static const char* clan_info_section_key(int section){return section==CLAN_INFO_MILESTONES?"WEB_031":"TEXT_CLAN_STATS_TAB";}
+// The hero, as clan_fullscreen_hero draws a clan's: the claimable art (banner as a cover, picture), else the
+// clan colour and its tag on a plate. Tiles lead to their sections.
+static void clan_info_hero(const clan_board_entry* e,int* section){
+ ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
+ float height=fminf(230,fmaxf(170,room.x/7));ImVec2 end={at.x+room.x,at.y+height};
+ ImDrawList* draw=igGetWindowDrawList();ImVec4 accent=clan_entry_color(e);ImU32 ink=igColorConvertFloat4ToU32(accent);
+ const clan_board_art* art=clan_board_art_want(e->claimable);bool banner=art->id==e->claimable&&art->has_banner,picture=art->id==e->claimable&&art->has_icon;
+ ImDrawList_PushClipRect(draw,at,end,true);
+ if(banner){ImDrawList_AddRectFilled(draw,at,end,0xff1e1a16,12,0);
+  float h=room.x*128/512.f;if(h<height)h=height;float w=h*512/128.f;
+  draw_picture(art->banner,512,128,(ImVec2){at.x+(room.x-w)*.5f,at.y+(height-h)*.5f},(ImVec2){w,h});
+  ImDrawList_AddRectFilledMultiColor(draw,at,end,0xe8100c0a,0x50100c0a,0x50100c0a,0xe8100c0a);
+  ImDrawList_AddRectFilledMultiColor(draw,(ImVec2){at.x,end.y-height*.45f},end,0x00100c0a,0x00100c0a,0xd0100c0a,0xd0100c0a);}
+ else{ImDrawList_AddRectFilledMultiColor(draw,at,end,(ink&0xffffff)|0x50000000,0x30100c0a,0x30100c0a,(ink&0xffffff)|0x30000000);
+  ImDrawList_AddRectFilledMultiColor(draw,at,end,0x90100c0a,0x20100c0a,0x20100c0a,0x90100c0a);}
+ ImDrawList_PopClipRect(draw);
+ ImDrawList_AddRect(draw,at,end,(ink&0xffffff)|0x80000000,12,0,1.5f);
+ corner_link_button("claimable",e->claimable,(ImVec2){at.x-8,at.y+8},room.x);
+ float side=fminf(112,height-56),pad=24;ImVec2 icon={at.x+pad,at.y+(height-side)*.5f};
+ if(picture)draw_picture(art->icon,64,64,icon,(ImVec2){side,side});
+ else{ImDrawList_AddRectFilled(draw,icon,(ImVec2){icon.x+side,icon.y+side},0xc0201c18,13,0);char badge[24];snprintf(badge,sizeof(badge),"[%s]",e->tag);ImVec2 size;igCalcTextSize(&size,badge,NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){icon.x+(side-size.x)*.5f,icon.y+(side-size.y)*.5f},ink,badge,NULL);}
+ float tile_w=fminf(190,fmaxf(130,room.x*.11f)),tile_h=(height-pad*2-10)*.5f,gap=10;bool tiles=room.x>=side+pad*3+tile_w*2+gap+360;
+ float text_right=tiles?end.x-pad-tile_w*2-gap-pad:end.x-pad;
+ float x=icon.x+side+22,font=igGetFontSize(),y=icon.y+2,name_size=font*2.1f;
+ ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;
+ ImDrawList_PushClipRect(draw,(ImVec2){x,at.y},(ImVec2){text_right,end.y},true);
+ if(bold)ImDrawList_AddText_FontPtr(draw,bold,name_size,(ImVec2){x,y},0xffffffff,e->name,NULL,0,NULL);else ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},0xffffffff,e->name,NULL);
+ y+=name_size+6;
+ char tags[96]="";for(int k=0;k<e->tag_count;k++){char tag[24];snprintf(tag,sizeof(tag),"[%s] ",e->tags[k]);strncat(tags,tag,sizeof(tags)-strlen(tags)-1);}if(!tags[0])snprintf(tags,sizeof(tags),"[%s]",e->tag);
+ if(bold)ImDrawList_AddText_FontPtr(draw,bold,font*1.2f,(ImVec2){x,y},ink,tags,NULL,0,NULL);else ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},ink,tags,NULL);
+ y+=font*1.2f+10;
+ char facts[200];
+ if(e->region>0&&e->region<SOCIAL_REGIONS)snprintf(facts,sizeof(facts),"%s %s   \xc2\xb7   %s",region_globes[e->region],LocalizeText(region_names[e->region]),LocalizeText("TEXT_TOP_CLANS_CLAIMABLE"));
+ else snprintf(facts,sizeof(facts),"%s",LocalizeText("TEXT_TOP_CLANS_CLAIMABLE"));
+ ImDrawList_AddText_Vec2(draw,(ImVec2){x,y},0xffc8d0d8,facts,NULL);
+ ImDrawList_PopClipRect(draw);
+ if(tiles){
+  float tx=end.x-pad-tile_w*2-gap,ty=at.y+pad;char value[48];
+  snprintf(value,sizeof(value),"%d",e->points);
+  if(clan_fullscreen_tile((ImVec2){tx,ty},(ImVec2){tile_w,tile_h},0xe99e,value,LocalizeText("TEXT_TOP_CLANS_POINTS"),(ImVec4){1,.82f,.3f,1},-1,true))*section=CLAN_INFO_STATS;
+  snprintf(value,sizeof(value),"%d",e->players);
+  if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty},(ImVec2){tile_w,tile_h},0xe972,value,LocalizeText("TEXT_TOP_CLANS_TRACKED"),accent,-1,true))*section=CLAN_INFO_STATS;
+  clan_dotted_number(e->best,value,sizeof(value));
+  if(clan_fullscreen_tile((ImVec2){tx,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe9d9,value,LocalizeText("TEXT_BEST_SCORE_603E8742"),(ImVec4){.45f,.75f,1,1},-1,true))*section=CLAN_INFO_MILESTONES;
+  snprintf(value,sizeof(value),"%d",e->score_50k);
+  if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe953,value,LocalizeText("TEXT_PROFILE_50K"),(ImVec4){.8f,.5f,.3f,1},-1,true))*section=CLAN_INFO_MILESTONES;
  }
- if(list->refreshing)centered_heading("...",muted);else if((list->next_offset<list->total||list->failed)&&load_more_button())clan_players_more(list);
- igEndChild();
+ igSetCursorScreenPos(at);igDummy((ImVec2){room.x,height});
+}
+static void clan_info_nav(int* section){
+ igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,6);
+ ui_social_begin_child("claimable_nav",(ImVec2){igGetFontSize()*14,0},ImGuiChildFlags_Borders,0);
+ if(clan_nav_row(100,0xe99e,"TEXT_CLAN_STATS_TAB",0,0,0,*section==CLAN_INFO_STATS,-1))*section=CLAN_INFO_STATS;
+ if(clan_nav_row(101,0xe9d9,"WEB_031",0,0,0,*section==CLAN_INFO_MILESTONES,-1))*section=CLAN_INFO_MILESTONES;
+ // the custom goal came later than Milestones: its bubble shows the way there until the field is used
+ if(!ui_settings_seen("TEXT_CLAN_CUSTOM_GOAL")&&*section!=CLAN_INFO_MILESTONES){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"TEXT_CLAN_CUSTOM_GOAL");}
+ // how to claim it, under the sections as the clan page has Manage there
+ igSpacing();igSeparator();igSpacing();igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_TOP_CLANS_CLAIM_INTRO"));igPopTextWrapPos();
+ igEndChild();igPopStyleVar(1);igPopStyleColor(1);
 }
 static void clan_info_popup(const social_snapshot* d,int period,int region,long long day){
- static int section,tracked_period;
+ static int section,milestone_period;
  if(clan_info_classic_layout||!clan_info_entry.claimable){clan_info_popup_classic(d,period,region,day);return;}
- if(clan_info_requested){clan_info_requested=false;clan_info_fullscreen=true;tracked_period=period;section=0;igSetNextWindowFocus();}
+ if(clan_info_requested){clan_info_requested=false;clan_info_fullscreen=true;milestone_period=period;clan_tracked_period=period;section=CLAN_INFO_STATS;igSetNextWindowFocus();}
  if(!clan_info_fullscreen)return;
  ImGuiViewport* viewport=igGetMainViewport();igSetNextWindowPos(viewport->WorkPos,ImGuiCond_Always,(ImVec2){0,0});igSetNextWindowSize(viewport->WorkSize,ImGuiCond_Always);
- igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){16,12}));
- if(igBegin("##claimable_clan_fullscreen",NULL,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings)){
-  track_social_keyboard_focus();const clan_board_entry* e=&clan_info_entry;ImVec4 accent=clan_entry_color(e),muted={.65f,.7f,.75f,1};
-  char back[128];snprintf(back,sizeof(back),"\uea38  %s###clan_info_back",LocalizeText("TEXT_BACK_76900F1B"));if(igButton(back,(ImVec2){96,0}))clan_info_fullscreen=false;
-  igSameLine(0,14);igAlignTextToFramePadding();igTextDisabled("%s",LocalizeText("TEXT_TOP_CLANS_CLAIMABLE"));
-  ImVec2 origin,room;igGetCursorScreenPos(&origin);igGetContentRegionAvail(&room);corner_link_button("claimable",e->claimable,origin,room.x);igSeparator();
-  const clan_board_art* art=clan_board_art_want(e->claimable);
- if(art->id==e->claimable&&art->has_banner){ImVec2 pos;igGetCursorScreenPos(&pos);igGetContentRegionAvail(&room);float h=fminf(160,room.x/4);draw_picture(art->banner,512,128,pos,(ImVec2){room.x,h});igDummy((ImVec2){room.x,h});}
-  clan_info_card_begin("##clan_info_hero",(ImVec2){0,108});
-  ImVec2 at;igGetCursorScreenPos(&at);ImDrawList* draw=igGetWindowDrawList();ImU32 ink=igColorConvertFloat4ToU32(accent);
-  ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+66,at.y+66},(ink&0xffffff)|0x35000000,10,0);
-  if(art->id==e->claimable&&art->has_icon)draw_picture(art->icon,64,64,at,(ImVec2){66,66});
-  char badge[24];snprintf(badge,sizeof(badge),"[%s]",e->tag);ImVec2 size;igCalcTextSize(&size,badge,NULL,false,-1);if(!(art->id==e->claimable&&art->has_icon))ImDrawList_AddText_Vec2(draw,(ImVec2){at.x+(66-size.x)*.5f,at.y+(66-size.y)*.5f},ink,badge,NULL);igDummy((ImVec2){66,66});igSameLine(0,18);igBeginGroup();
-  ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize*1.35f);igTextColored(accent,"%s",e->name);if(bold)igPopFont();
-  char tags[96]="";for(int k=0;k<e->tag_count;k++){char tag[24];snprintf(tag,sizeof(tag),"[%s] ",e->tags[k]);strncat(tags,tag,sizeof(tags)-strlen(tags)-1);}if(!tags[0])snprintf(tags,sizeof(tags),"[%s]",e->tag);igTextColored((ImVec4){1,.72f,.3f,1},"%s",tags);igEndGroup();clan_info_card_end();
-  igSpacing();igGetContentRegionAvail(&room);
-  if(igBeginTable("##clan_info_layout",2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,room.y},0)){
-   igTableSetupColumn("##clan_summary",ImGuiTableColumnFlags_WidthFixed,fminf(350,room.x*.32f),0);igTableSetupColumn("##clan_detail",ImGuiTableColumnFlags_WidthStretch,1,0);igTableNextColumn();
-   clan_info_card_begin("##clan_info_summary",(ImVec2){0,0});clan_info_overview(e);igSpacing();igSeparator();igSpacing();igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_TOP_CLANS_CLAIM_INTRO"));igPopTextWrapPos();
-   igSpacing();if(igButton(LocalizeLabel("TEXT_REPOSITORY_CLASSIC"),(ImVec2){-1,0})){clan_info_fullscreen=false;clan_info_classic_layout=true;clan_info_requested=true;}clan_info_card_end();
-   igTableNextColumn();clan_info_card_begin("##clan_info_detail",(ImVec2){0,0});
-   centered_heading("MVP",muted);clan_mvp_link(d,e,true);igSpacing();igSeparator();igSpacing();
-   const char* tabs[]={LocalizeText("WEB_031"),LocalizeText("TEXT_TOP_CLANS_TRACKED_PLAYERS"),LocalizeText("TEXT_CLAN_INFO_INSIGHTS"),LocalizeText("TEXT_CLAN_INFO_FLAGGED")};
-   for(int k=0;k<4;k++){if(k)igSameLine(0,8);bool selected=section==k;if(selected)igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){accent.x*.4f,accent.y*.4f,accent.z*.4f,1});igPushID_Int(k);if(igButton(tabs[k],(ImVec2){0,0}))section=k;igPopID();if(selected)igPopStyleColor(1);if(k==0&&!ui_settings_seen("TEXT_CLAN_CUSTOM_GOAL")){ImVec2 end;igGetItemRectMax(&end);float badge=ui_settings_new_bubble_for(end.x+6,end.y-igGetFrameHeight(),igGetFrameHeight(), "TEXT_CLAN_CUSTOM_GOAL");igSameLine(0,6);igDummy((ImVec2){badge,igGetFrameHeight()});}}
-   // Each tab's contents live in a padded, scrolling area and use the original tables/controls.
-   igSpacing();
-   if(section==0)clan_info_milestones(d,e,&tracked_period,region,day);
-   else if(section==1){clan_period_buttons(&tracked_period);const clan_players* list=clan_players_want(0,e->key,tracked_period,region,day);char count[64];snprintf(count,sizeof(count),LocalizeText("TEXT_TOP_CLANS_PLAYER_COUNT"),list->tracked?list->tracked:list->total);centered_heading(count,muted);igGetContentRegionAvail(&room);clan_players_table(d,list,fmaxf(120,room.y));}
-   else if(section==2){if(service.session.token[0])clan_insights_section(e->key,period);else centered_heading(LocalizeText("TEXT_CLIP_LIBRARY_SIGN_IN"),muted);}
-   else clan_invalid_section(d,e->key,e->invalid,e->invalid_points,e->invalid_share,period,region,day);
-   clan_info_card_end();igEndTable();
-  }
+ igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){20,14}));
+ bool visible=igBegin("##claimable_clan_fullscreen",NULL,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+ igPopStyleVar(1);
+ // the same see-through panels over one theme background as the clan page
+ if(visible)ui_social_theme_background();
+ ImVec4 glass=igGetStyle()->Colors[ImGuiCol_WindowBg];glass.w=.45f;ImVec4 glass_card=glass;glass_card.w=.55f;
+ igPushStyleColor_Vec4(ImGuiCol_ChildBg,glass);
+ if(visible){
+  track_social_keyboard_focus();const clan_board_entry* e=&clan_info_entry;
+  char back[128];snprintf(back,sizeof(back),"  %s###clan_info_back",LocalizeText("TEXT_BACK_76900F1B"));if(igButton(back,(ImVec2){0,0}))clan_info_fullscreen=false;
+  igSameLine(0,14);igAlignTextToFramePadding();igTextDisabled("%s  \xe2\x80\xba  %s",LocalizeText("TEXT_TOP_CLANS_CLAIMABLE"),LocalizeText(clan_info_section_key(section)));
+  {const char* label=LocalizeLabel("TEXT_REPOSITORY_CLASSIC");float w=action_width(label);igSameLine(0,8);ImVec2 room;igGetContentRegionAvail(&room);if(room.x>w)igSetCursorPosX(igGetCursorPosX()+room.x-w);
+   if(igButton(label,(ImVec2){0,0})){clan_info_fullscreen=false;clan_info_classic_layout=true;clan_info_requested=true;}}
+  igSpacing();
+  clan_info_hero(e,&section);
+  igSpacing();igSpacing();
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){10,10}));clan_info_nav(&section);igPopStyleVar(1);
+  igSameLine(0,16);
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,glass_card);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,10);igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){22,16}));
+  ui_social_begin_child("##claimable_section",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0);
+  igPopStyleVar(2);igPopStyleColor(1);
+  {ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize*1.3f);
+   igTextUnformatted(LocalizeText(clan_info_section_key(section)),NULL);if(bold)igPopFont();}
+  igSeparator();igSpacing();
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){0,0,0,0});ui_social_begin_child("##claimable_section_body",(ImVec2){0,0},0,0);igPopStyleColor(1);
+  // Stats is the clan page's own (tiles, MVP, Insight, discarded scores, tracked players); the board's entry fills
+  // in while the Stats board has not loaded this clan.
+  if(section==CLAN_INFO_STATS){clan_stats_fallback=e;clan_stats_view_key(d,e->key,clan_entry_color(e));clan_stats_fallback=NULL;}
+  else clan_info_milestones(d,e,&milestone_period,region,day);
+  igDummy((ImVec2){0,0});
+  igEndChild();
+  igEndChild();
   if(!igIsPopupOpen_Str("",ImGuiPopupFlags_AnyPopupId)&&igIsKeyPressed_Bool(ImGuiKey_Escape,false))clan_info_fullscreen=false;
  }
- igEnd();igPopStyleVar(1);
+ igPopStyleColor(1);igEnd();
 }

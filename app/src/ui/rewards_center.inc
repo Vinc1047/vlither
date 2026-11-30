@@ -21,7 +21,7 @@ static void rewards_center_entry(const social_snapshot* d){
   igPopStyleVar(1);igPopStyleColor(3);
   if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_REWARDS_CENTER_HINT"));
   // What waits inside, apart from the center itself (its own bubble below).
-  int waiting=claimable_quests(d)+inventory_new_total(d)+rewards_discovery_count()-!ui_settings_seen("REWARDS_CENTER");
+  int waiting=claimable_quests(d)+top_up_claimable(d)+inventory_new_total(d)+rewards_discovery_count()-!ui_settings_seen("REWARDS_CENTER");
   {ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+4},waiting);}
   item_new_bubble("REWARDS_CENTER");
   igSpacing();

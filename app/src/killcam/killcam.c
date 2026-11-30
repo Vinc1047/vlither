@@ -1642,8 +1642,12 @@ static void draw_settings(tenv* env) {
     ImVec2 room;
     igGetContentRegionAvail(&room);
     float half = (room.x - igGetStyle()->ItemSpacing.x) * .5f;
+#ifdef __ANDROID__
+    half = room.x; // no file explorer on a phone: Close alone
+#else
     if (icon_button("##open_clip_folder", ICON_FOLDER, 0xff4cc8ff, LocalizeText("TEXT_KILLCAM_OPEN_FOLDER"), half)) open_clip_folder();
     igSameLine(0, -1);
+#endif
     if (igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"), (ImVec2){half, 0})) settings_open = false;
     if (changed) save_user_settings(usrs);
   }
@@ -1761,8 +1765,12 @@ static void draw_clips(tenv* env) {
     unlock();
     if (play[0]) play_clip(play, LocalizeText("TEXT_KILLCAM_SESSION_TITLE"), PLAYER_OF_SESSION);
     clip_player_window(PLAYER_OF_SESSION);
+#ifndef __ANDROID__
     igSameLine(0, -1);
-    folder_button();
+    folder_button(); // no file explorer on a phone
+#else
+    (void)folder_button;
+#endif
     igSameLine(0, -1);
     ImVec2 room;
     igGetContentRegionAvail(&room);

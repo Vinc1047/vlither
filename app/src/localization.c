@@ -21,7 +21,16 @@ static bool initialized;
 static const char* skip_space(const char* s){while(*s==' '||*s=='\t')s++;return s;}
 static bool identifier(const char* s){if(!*s)return false;for(;*s;s++)if(!isalnum((unsigned char)*s)&&*s!='_'&&*s!='-')return false;return true;}
 static void decode(char* dst,size_t size,const char* src){size_t n=0;while(*src&&n+1<size){if(*src=='\\'){src++;if(!*src)break;dst[n++]=*src=='n'?'\n':*src=='r'?'\r':*src=='t'?'\t':*src;src++;}else dst[n++]=*src++;}dst[n]=0;}
-static locale_text* find_text(const char* id){for(size_t i=0;i<text_count;i++)if(!strcmp(texts[i].id,id))return &texts[i];return NULL;}
+// Hash index over texts[] (slot = index + 1). The old linear strcmp walked ~9000 entries 6 KB apart for every
+// LocalizeText call, a few hundred times a frame in a game: a big share of a phone's frame time.
+#define TEXT_SLOTS 32768
+static unsigned short text_slots[TEXT_SLOTS];
+static unsigned text_hash(const char* id){unsigned h=2166136261u;for(;*id;id++)h=(h^(unsigned char)*id)*16777619u;return h;}
+static locale_text* find_text(const char* id){for(unsigned i=text_hash(id)&(TEXT_SLOTS-1);text_slots[i];i=(i+1)&(TEXT_SLOTS-1))if(!strcmp(texts[text_slots[i]-1].id,id))return &texts[text_slots[i]-1];return NULL;}
+static locale_text* add_text(const char* id){
+  locale_text* t=&texts[text_count++];snprintf(t->id,sizeof(t->id),"%s",id);
+  unsigned i=text_hash(t->id)&(TEXT_SLOTS-1);while(text_slots[i])i=(i+1)&(TEXT_SLOTS-1);text_slots[i]=(unsigned short)text_count;return t;
+}
 /* Match complete printf conversion sequences, including * and length modifiers.
    This forbids %n, extra arguments and accidental changes in argument types. A % that starts no conversion
    ("200%:", "10%;", "40% of") is a plain percent sign in both, and is not compared: before, such a text was rejected in
@@ -54,7 +63,7 @@ static bool read_language(const char* path,language_info* info,bool load,bool ba
     if(!section){if(info){if(!strcmp(p,"Name"))decode(info->name,sizeof(info->name),eq);else if(!strcmp(p,"Code"))snprintf(info->code,sizeof(info->code),"%s",eq);else if(!strcmp(p,"Countries"))snprintf(info->countries,sizeof(info->countries),"%s",eq);}continue;}
     if(!load||!identifier(p)||strlen(p)>=sizeof(texts[0].id))continue;
     char decoded[TEXT_SIZE];decode(decoded,sizeof(decoded),eq);if(strlen(eq)>=TEXT_SIZE)continue;
-    locale_text* t=find_text(p);if(base&&!t&&text_count<MAX_TEXTS){t=&texts[text_count++];snprintf(t->id,sizeof(t->id),"%s",p);}
+    locale_text* t=find_text(p);if(base&&!t&&text_count<MAX_TEXTS)t=add_text(p);
     if(!t)continue;if(base){snprintf(t->english,sizeof(t->english),"%s",decoded);snprintf(t->translated,sizeof(t->translated),"%s",decoded);t->present=true;}
     else if(format_signature(t->english,decoded)&&same_placeholders(t->english,decoded)){snprintf(t->translated,sizeof(t->translated),"%s",decoded);t->present=true;}
     else fprintf(stderr,"Invalid localization placeholders: %s (%s)\n",p,path);
@@ -112,7 +121,7 @@ static void activate(void){
   }
 }
 void localization_init_from(const char* directory,const char* preference,const char* country){
-  initialized=true;memset(texts,0,sizeof(texts));memset(languages,0,sizeof(languages));text_count=language_count=0;memset(country_code,0,sizeof(country_code));
+  initialized=true;memset(texts,0,sizeof(texts));memset(text_slots,0,sizeof(text_slots));memset(languages,0,sizeof(languages));text_count=language_count=0;memset(country_code,0,sizeof(country_code));
   snprintf(locale_directory,sizeof(locale_directory),"%s",directory);snprintf(preference_file,sizeof(preference_file),"%s",preference?preference:"");snprintf(preferred,sizeof(preferred),"auto");
   // A country given by the caller (the tests do) is the whole answer; otherwise the computer is asked for both.
   ui_language[0]=0;
@@ -140,7 +149,10 @@ const char* LocalizeText(const char* id){localization_init();locale_text* t=find
 }
 const char* LocalizeLabel(const char* id){localization_init();locale_text* t=find_text(id?id:"");return t?t->label:LocalizeText(id);}
 const char* LocalizeLegacyText(const char* english){localization_init();if(!english)return "";for(size_t i=0;i<text_count;i++)if(!strcmp(texts[i].english,english))return texts[i].translated;return english;}
-const char* LocalizeStableID(const char* localized){localization_init();for(size_t i=0;i<text_count;i++)if(localized==texts[i].translated||localized==texts[i].label)return texts[i].id;return localized;}
+const char* LocalizeStableID(const char* localized){localization_init();
+  // Our own pointers sit inside texts[]: the entry is found from the address, no scan.
+  const char* first=(const char*)texts;if(!localized||localized<first||localized>=(const char*)(texts+text_count))return localized;
+  locale_text* t=&texts[(size_t)(localized-first)/sizeof(locale_text)];return localized==t->translated||localized==t->label?t->id:localized;}
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
 #include <windows.h>
 void LocalizeNativeText(const char* id,wchar_t* out,size_t count){if(!count)return;const char* text=LocalizeText(id);int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,-1,NULL,0);if(size>0&&(size_t)size<=count)MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,text,-1,out,(int)count);else out[0]=0;}

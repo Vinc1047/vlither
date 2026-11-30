@@ -121,6 +121,8 @@ static inline bool background_fx_valid(const background_fx* fx) {
          fx->angle >= -360 && fx->angle <= 360;
 }
 
+// The touch controls that can be moved: the fixed joystick, the boost button, the zoom buttons (a pair).
+enum { TOUCH_PLACE_STICK, TOUCH_PLACE_BOOST, TOUCH_PLACE_ZOOM, TOUCH_PLACES };
 typedef struct hotkey {
   int key;
   bool active;
@@ -537,8 +539,14 @@ typedef struct user_settings {
   // button sits (TOUCH_BOOST_*), how the view zooms (TOUCH_ZOOM_*) and how opaque the controls are (20..100 %).
   uint32_t touch_signature;
   int touch_steer, touch_size, touch_boost, touch_zoom, touch_opacity;
+  // Added 2026-11-29: where the player dragged the controls to (Customize Positions), as a share of the window's
+  // width and height, x below 0 for the usual spot; and whether Normal and Assist show the laser on a phone.
+  uint32_t touch_place_signature;
+  float touch_place[TOUCH_PLACES][2];
+  bool touch_laser[2];
 } user_settings;
 #define TOUCH_SIGNATURE 0x54434831
+#define TOUCH_PLACE_SIGNATURE 0x54504c31
 enum { TOUCH_STEER_FLOATING, TOUCH_STEER_FIXED, TOUCH_STEER_FINGER, TOUCH_STEERS };
 enum { TOUCH_BOOST_LEFT, TOUCH_BOOST_RIGHT, TOUCH_BOOST_OFF, TOUCH_BOOSTS };
 enum { TOUCH_ZOOM_PINCH, TOUCH_ZOOM_BUTTONS, TOUCH_ZOOM_BOTH, TOUCH_ZOOMS };

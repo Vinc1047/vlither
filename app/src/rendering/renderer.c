@@ -1,3 +1,4 @@
+#include <math.h>
 #include <string.h>
 
 #include "../user.h"
@@ -485,9 +486,8 @@ bool renderer_set_food_shape(renderer* r, tcontext* ctx, const char* filename) {
   return r->food_shape != NULL;
 }
 
-void renderer_render(renderer* r, tcontext* ctx, vec4 clear_color) {
-  tcontext_frame* fr = ctx->frames + ctx->current_frame;
-
+// Outside any render pass: the global values for this frame and the minimap's upload.
+static void renderer_prepare(renderer* r, tcontext* ctx) {
   // Screen-space game coordinates stay in window pixels even when the
   // off-screen scene target is rendered at a reduced resolution.
   r->global.viewport[0] = ctx->size[0];
@@ -500,32 +500,35 @@ void renderer_render(renderer* r, tcontext* ctx, vec4 clear_color) {
   // mm_renderer_prerender(r->mmr, ctx);
   // Only while it is shown.
   if (r->global.minimap_opacity > 0) mm_renderer_prerender(r->mmr, ctx);
+}
 
-  vkCmdBeginRenderPass(
-      fr->cmd,
-      &(VkRenderPassBeginInfo){
-          .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-          .pNext = NULL,
-          .renderPass = r->render_pass,
-          .framebuffer = r->images[ctx->current_frame].framebuffer,
-          .renderArea = {.offset = {0, 0}, .extent = {r->size[0], r->size[1]}},
-          .clearValueCount = 2,
-          .pClearValues =
-              (VkClearValue[]){
-                  {.color = {.float32 = {clear_color[0], clear_color[1],
-                                         clear_color[2], clear_color[3]}}},
-                  {.depthStencil = {1.0f, 0}}}},
-      VK_SUBPASS_CONTENTS_INLINE);
+// bd.slang only shades outside the map's circle (a few pixels of soft edge inside it): when no screen corner
+// is that far out, the full-screen blended pass draws nothing at all, which is nearly the whole game.
+static bool border_on_screen(const renderer* r) {
+  float zoom = r->global.zoom, w = r->global.viewport[0], h = r->global.viewport[1];
+  if (!(zoom > 0)) return true;
+  float cx = w * .5f + (r->global.grd - r->global.view[0]) * zoom, cy = h * .5f + (r->global.grd - r->global.view[1]) * zoom;
+  float farthest = 0;
+  for (int i = 0; i < 4; i++) {
+    float dx = (i & 1 ? w : 0) - cx, dy = (i & 2 ? h : 0) - cy;
+    farthest = fmaxf(farthest, sqrtf(dx * dx + dy * dy));
+  }
+  return farthest > zoom * r->global.bd_radius - 8; // EDGE_SOFTNESS is 2 px, kept well clear of it
+}
+
+// The scene's draws, into whichever pass is open: the scene's own (size = r->size) or the window's (direct).
+static void renderer_draw(renderer* r, tcontext* ctx, const int size[2]) {
+  tcontext_frame* fr = ctx->frames + ctx->current_frame;
   vkCmdBindVertexBuffers(fr->cmd, 0, 1, &r->quad_buffer->handle,
                          (VkDeviceSize[]){0});
 
-  vkCmdSetViewport(fr->cmd, 0, 1, &(VkViewport){0, 0, r->size[0], r->size[1], 0, 1});
-  VkRect2D scissor = {{0, 0}, {r->size[0], r->size[1]}};
+  vkCmdSetViewport(fr->cmd, 0, 1, &(VkViewport){0, 0, size[0], size[1], 0, 1});
+  VkRect2D scissor = {{0, 0}, {size[0], size[1]}};
   if (r->clip[2] > 0 && r->clip[3] > 0 && ctx->size[0] > 0 && ctx->size[1] > 0) {
     // Given in window pixels; the scene's own may be fewer or more of them.
-    float sx = (float)r->size[0] / ctx->size[0], sy = (float)r->size[1] / ctx->size[1];
+    float sx = (float)size[0] / ctx->size[0], sy = (float)size[1] / ctx->size[1];
     int x0 = GLM_MAX(0, (int)floorf(r->clip[0] * sx)), y0 = GLM_MAX(0, (int)floorf(r->clip[1] * sy));
-    int x1 = GLM_MIN(r->size[0], (int)ceilf((r->clip[0] + r->clip[2]) * sx)), y1 = GLM_MIN(r->size[1], (int)ceilf((r->clip[1] + r->clip[3]) * sy));
+    int x1 = GLM_MIN(size[0], (int)ceilf((r->clip[0] + r->clip[2]) * sx)), y1 = GLM_MIN(size[1], (int)ceilf((r->clip[1] + r->clip[3]) * sy));
     scissor = (VkRect2D){{x0, y0}, {GLM_MAX(0, x1 - x0), GLM_MAX(0, y1 - y0)}};
   }
   vkCmdSetScissor(fr->cmd, 0, 1, &scissor);
@@ -542,11 +545,38 @@ void renderer_render(renderer* r, tcontext* ctx, vec4 clear_color) {
   bst_renderer_render(r->bsta, ctx);
   // old render method: likewise the map border, a full-screen shader.
   // bd_renderer_render(r->bdr, ctx);
-  if (r->global.bd_opacity > 0) bd_renderer_render(r->bdr, ctx);
+  if (r->global.bd_opacity > 0 && border_on_screen(r)) bd_renderer_render(r->bdr, ctx);
   bp_renderer_render(r->astr, ctx);
   mm_renderer_render(r->mmr, ctx);
+}
+
+void renderer_render(renderer* r, tcontext* ctx, vec4 clear_color) {
+  tcontext_frame* fr = ctx->frames + ctx->current_frame;
+  renderer_prepare(r, ctx);
+  vkCmdBeginRenderPass(
+      fr->cmd,
+      &(VkRenderPassBeginInfo){
+          .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+          .pNext = NULL,
+          .renderPass = r->render_pass,
+          .framebuffer = r->images[ctx->current_frame].framebuffer,
+          .renderArea = {.offset = {0, 0}, .extent = {r->size[0], r->size[1]}},
+          .clearValueCount = 2,
+          .pClearValues =
+              (VkClearValue[]){
+                  {.color = {.float32 = {clear_color[0], clear_color[1],
+                                         clear_color[2], clear_color[3]}}},
+                  {.depthStencil = {1.0f, 0}}}},
+      VK_SUBPASS_CONTENTS_INLINE);
+  renderer_draw(r, ctx, r->size);
   vkCmdEndRenderPass(ctx->frames[ctx->current_frame].cmd);
 }
+
+bool renderer_direct_supported(const renderer* r, const tcontext* ctx) {
+  return ctx->window_depth && r->size[0] == ctx->size[0] && r->size[1] == ctx->size[1];
+}
+void renderer_direct_prepare(renderer* r, tcontext* ctx) { renderer_prepare(r, ctx); }
+void renderer_render_direct(renderer* r, tcontext* ctx) { renderer_draw(r, ctx, ctx->size); }
 
 static void _image_barrier(VkCommandBuffer cmd, VkImage image,
                            VkImageLayout from, VkImageLayout to,
@@ -672,6 +702,13 @@ void renderer_resize(renderer* r, tcontext* ctx, ivec2 size) {
   vkQueueWaitIdle(ctx->queue);
   _destroy_image_data(r, ctx);
   _create_image_data(r, ctx, size);
+}
+
+bool renderer_scene_empty(const renderer* r) {
+  return r->global.bg_opacity <= 0 && r->global.map_center_color[3] <= 0 && r->global.bd_opacity <= 0 &&
+         r->global.minimap_opacity <= 0 &&
+         !r->fdr->num_instances && !r->fdr->num_p_instances && !r->bstb->num_instances && !r->bpr->num_instances &&
+         !r->bsta->num_instances && !r->astr->num_instances;
 }
 
 void renderer_clear_instances(renderer* r) {

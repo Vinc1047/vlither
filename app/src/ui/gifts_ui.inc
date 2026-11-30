@@ -10,7 +10,7 @@
 static int profile_settings_page;
 static bool clan_store_focus;
 // The Rewards page's tabs, and the one to bring forward next (-1 none).
-enum {REWARDS_TAB_POINTS,REWARDS_TAB_QUESTS,REWARDS_TAB_STORE,REWARDS_TAB_INVENTORY,REWARDS_TAB_VIP};
+enum {REWARDS_TAB_POINTS,REWARDS_TAB_QUESTS,REWARDS_TAB_STORE,REWARDS_TAB_INVENTORY,REWARDS_TAB_VIP,REWARDS_TAB_TOP_UP};
 static int rewards_tab_request=-1;
 // The full-screen Rewards Center (rewards_center.inc) holds the tabs; opening Rewards from anywhere opens it.
 static bool rewards_center_open;
@@ -22,7 +22,7 @@ static void rewards_open_store(void){rewards_open(REWARDS_TAB_STORE);}
 // the chat's gift box button.
 // The day runs (2026-11-22), added to the weekly quests later: each its own bubble on its card.
 static const char* const quest_day_run_keys[3]={"QUEST_LOGIN_DAYS","QUEST_CHAT_DAYS","QUEST_PLAY_DAYS"};
-static const char* const rewards_new_keys[]={"REWARDS_CENTER","REWARDS_QUESTS_TAB","REWARDS_INVENTORY_TAB","REWARDS_VIP_TAB","REWARDS_STORE_VIP_TIMED","TAG_SLOTS","PROFILE_DECORATION","QUEST_LOGIN_DAYS","QUEST_CHAT_DAYS","QUEST_PLAY_DAYS"};
+static const char* const rewards_new_keys[]={"REWARDS_CENTER","REWARDS_QUESTS_TAB","REWARDS_INVENTORY_TAB","REWARDS_VIP_TAB","REWARDS_STORE_VIP_TIMED","TAG_SLOTS","PROFILE_DECORATION","QUEST_LOGIN_DAYS","QUEST_CHAT_DAYS","QUEST_PLAY_DAYS","STORE_CHESTS","INVENTORY_RECYCLE","REWARDS_TOP_UP_TAB"};
 // The Quests tab's bubble: the tab itself while new, then the first day run not seen yet.
 static const char* quests_tab_new_key(void){if(!ui_settings_seen("REWARDS_QUESTS_TAB"))return "REWARDS_QUESTS_TAB";for(int i=0;i<3;i++)if(!ui_settings_seen(quest_day_run_keys[i]))return quest_day_run_keys[i];return NULL;}
 static int rewards_discovery_count(void){int n=0;for(size_t i=0;i<sizeof(rewards_new_keys)/sizeof(rewards_new_keys[0]);i++)if(!ui_settings_seen(rewards_new_keys[i]))n++;return n;}
@@ -55,6 +55,7 @@ static ImVec4 gift_item_color(int kind){if(decoration_item(kind))return (ImVec4)
 // or the clan points shield; a count in its corner when given.
 // tile: false draws the item alone, without its tile (the reward animations' flying item, reward_fx.inc).
 static void gift_item_picture_on(ImDrawList* draw,ImVec2 at,float side,int kind,const char* count,bool tile){
+  if(side<1)return;
   ImVec4 c=gift_item_color(kind);
   if(tile){ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+side,at.y+side},igColorConvertFloat4ToU32((ImVec4){c.x*.3f,c.y*.3f,c.z*.3f,1}),6,0);
     ImDrawList_AddRect(draw,at,(ImVec2){at.x+side,at.y+side},igColorConvertFloat4ToU32((ImVec4){c.x,c.y,c.z,.5f}),6,0,1);}
@@ -425,161 +426,293 @@ static void rewards_quests_tab(const social_snapshot* d){
     t->bar=all?(ImVec4){.3f,.8f,.4f,1}:achievement_tier_color(t->tier);}
   quest_grid(d,tiles,n);
 }
-// The store's VIP: 7 days, 30 days and for good; bought into the inventory.
-static void rewards_store_vip(const social_snapshot* d){
-  static const char* const titles[3]={"TEXT_STORE_VIP7","TEXT_STORE_VIP30","TEXT_STORE_VIP_PERMANENT"};
-  static const char* const hints[3]={"TEXT_STORE_VIP7_HINT","TEXT_STORE_VIP30_HINT","TEXT_STORE_VIP_PERMANENT_HINT"};
-  for(int k=0;k<3;k++){int cost=d->wallet.vip_cost[k];if(cost<=0)continue;
-    igPushID_Int(k);rewards_card_begin("reward_vip");
-    ImVec2 gem;igGetCursorScreenPos(&gem);igDummy((ImVec2){30,30});draw_vip_badge(gem,30,false);igSameLine(0,10);igBeginGroup();
-    char title[96];snprintf(title,sizeof(title),LocalizeText(titles[k]),cost);igTextUnformatted(title,NULL);if(k<2)item_new_bubble("REWARDS_STORE_VIP_TIMED");
-    igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText(hints[k]));igPopTextWrapPos();igEndGroup();
-    const char* buy=LocalizeText("TEXT_STORE_BUY");center_row(action_width(buy));
-    igBeginDisabled(d->self_points<cost||!d->available);if(colored_action(LocalizeLabel("TEXT_STORE_BUY"),true)&&run((social_command){.action=SOCIAL_CLAIM_REWARD,.value=k+2}))reward_fx_sent(SOCIAL_CLAIM_REWARD,k+1,false);igEndDisabled();
-    if(d->self_points<cost&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(cost-d->self_points));
-    rewards_card_end();igPopID();}
-  if(d->wallet.vip_cost[0]>0)ui_settings_mark_seen("REWARDS_STORE_VIP_TIMED");
-}
-// The store's tag slot: one more slot for a snake tag of the player's own (backend snake_tags.go), up to the most
-// there can be. A later addition to the store: its own New bubble (TAG_SLOTS) until it, or the bubble, is clicked.
-static void rewards_store_tag_slot(const social_snapshot* d){
-  const social_wallet* w=&d->wallet;int cost=w->tag_slot_cost;if(cost<=0)return;
-  rewards_card_begin("reward_tag_slot");
-  ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){30,30});
-  {ImDrawList* draw=igGetWindowDrawList();ImU32 ink=0xff78dcc8;float s=30;
-    ImVec2 a={at.x+s*.08f,at.y+s*.5f},b={at.x+s*.38f,at.y+s*.2f},c={at.x+s*.92f,at.y+s*.2f},e={at.x+s*.92f,at.y+s*.8f},f={at.x+s*.38f,at.y+s*.8f};
-    ImDrawList_PathLineTo(draw,a);ImDrawList_PathLineTo(draw,b);ImDrawList_PathLineTo(draw,c);ImDrawList_PathLineTo(draw,e);ImDrawList_PathLineTo(draw,f);ImDrawList_PathStroke(draw,ink,ImDrawFlags_Closed,2);
-    ImDrawList_AddCircleFilled(draw,(ImVec2){at.x+s*.36f,at.y+s*.5f},s*.07f,ink,0);}
-  igSameLine(0,10);igBeginGroup();
-  char title[96];snprintf(title,sizeof(title),LocalizeText("TEXT_STORE_TAG_SLOT"),cost);igTextUnformatted(title,NULL);item_new_bubble("TAG_SLOTS");
-  char hint[192];snprintf(hint,sizeof(hint),LocalizeText("TEXT_STORE_TAG_SLOT_HINT"),w->tag_slots,w->tag_slots_max);
-  igPushTextWrapPos(0);igTextDisabled("%s",hint);igTextDisabled("%s",LocalizeText("TEXT_STORE_TAG_SLOT_INVENTORY"));igPopTextWrapPos();igEndGroup();
-  const char* buy=LocalizeText("TEXT_STORE_BUY");center_row(action_width(buy));
-  bool afford=d->self_points>=cost;
-  // Bought into the inventory: it can always be bought (to gift), even with every slot already used.
-  igBeginDisabled(!afford||!d->available);
-  if(colored_action(LocalizeLabel("TEXT_STORE_BUY"),true)){ui_settings_clear_bubble("TAG_SLOTS");if(run((social_command){.action=SOCIAL_BUY_TAG_SLOT}))reward_fx_sent(SOCIAL_BUY_TAG_SLOT,SOCIAL_ITEM_TAG_SLOT,false);}
-  igEndDisabled();
-  if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){if(!afford)igSetTooltip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(cost-d->self_points));}
-  rewards_card_end();
-}
 #include "decoration_shop_ui.inc"
-static void rewards_store_decorations(const social_snapshot* d){
-  if(!d->decoration_count)return;
-  static int category=1;
-  bool open=igCollapsingHeader_TreeNodeFlags(LocalizeLegacyText("Profile Decoration"),0);
-  // Packs came after the shop: their own bubble (PROFILE_DECORATION_PACKS), shown here once the shop was seen, and
-  // acknowledged only when the packs are shown.
-  if(!ui_settings_seen("PROFILE_DECORATION"))item_new_bubble("PROFILE_DECORATION");
-  else if(d->decoration_pack_count&&category!=5)item_new_bubble("PROFILE_DECORATION_PACKS");
-  if(!open){deco_drawer.id=0;return;}
-  ui_settings_mark_seen("PROFILE_DECORATION");
-  if(category==5&&!d->decoration_pack_count)category=1;
-  // The kinds as buttons, the packs last.
-  for(int k=1;k<=5;k++){if(k==5&&!d->decoration_pack_count)break;if(k>1)igSameLine(0,4);
-    igPushStyleColor_Vec4(ImGuiCol_Button,igGetStyle()->Colors[category==k?ImGuiCol_ButtonActive:ImGuiCol_Button]);
-    if(igButton(k==5?LocalizeLegacyText("Packs"):decoration_category(k),(ImVec2){0,0}))category=k;igPopStyleColor(1);
-    if(k==5&&category!=5)item_new_bubble("PROFILE_DECORATION_PACKS");}
-  if(category==5)ui_settings_mark_seen("PROFILE_DECORATION_PACKS");
-  igTextDisabled("%s",LocalizeLegacyText("Click a decoration to see it on your profile."));
-  deco_store_grid(d,category);
-  deco_drawer_draw(d);
-}
 
-// The inventory as compact tiles (user, 2026-11-28): two side by side when there is room, each with a small picture,
-// the name, how many, and slim buttons on the right.
-static int inventory_tile_index,inventory_tile_columns=1;static float inventory_tile_width;
-static void inventory_tiles_begin(void){ImVec2 room;igGetContentRegionAvail(&room);inventory_tile_columns=room.x>=560?2:1;inventory_tile_width=(room.x-(inventory_tile_columns-1)*6)/inventory_tile_columns;inventory_tile_index=0;}
-static void inventory_tile_begin(const char* id){
-  if(inventory_tile_index%inventory_tile_columns)igSameLine(0,6);inventory_tile_index++;
-  igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){8,6}));
-  igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing,(ImVec2){6,2});
-  ui_social_begin_child(id,(ImVec2){inventory_tile_width,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar);
+// The inventory as a grid of square tiles (user, 2026-11-29): ten to a row, each a big picture with the name and
+// how many under it. Clicking one opens its details in a column on the right (inventory_details), which pushes the
+// categories and the grid to the left; clicking it again, or the close button, puts it away.
+#define INVENTORY_COLUMNS 10
+#define INVENTORY_GAP 8.f
+static int inventory_tile_index,inventory_tile_columns=INVENTORY_COLUMNS;static float inventory_tile_side;
+// The item shown in the details column: a SOCIAL_ITEM_* or a decoration ID, 0 for none.
+static int inventory_pick;
+static void inventory_tiles_begin(void){
+  ImVec2 room;igGetContentRegionAvail(&room);int columns=INVENTORY_COLUMNS;
+  // A narrow window gets fewer columns, so a tile never gets too small to read.
+  while(columns>1&&(room.x-(columns-1)*INVENTORY_GAP)/columns<76)columns--;
+  // The table column has no width on its first frame: never a tile under 76 px (a zero side crashed the font atlas).
+  inventory_tile_columns=columns;inventory_tile_side=fmaxf(76,floorf((room.x-(columns-1)*INVENTORY_GAP)/columns));inventory_tile_index=0;
 }
-static void inventory_tile_end(void){igEndChild();igPopStyleVar(2);igPopStyleColor(1);}
-#define INVENTORY_PICTURE 32.f
-// Slim buttons, right-aligned on the tile, level with the picture. labels: up to 2; returns the one clicked (-1 none).
-static int inventory_tile_buttons(const char* const* labels,const bool* enabled,const char* const* tips,int n,float top){
-  igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,(ImVec2){7,2});
-  float width=0;for(int i=0;i<n;i++){ImVec2 t;igCalcTextSize(&t,labels[i],NULL,true,-1);width+=t.x+14+(i?4:0);}
-  // Beside the name when they fit, else on a line of their own under it; right-aligned either way.
-  ImVec2 room;igSameLine(0,8);igGetContentRegionAvail(&room);float y=top+(INVENTORY_PICTURE-igGetFrameHeight())*.5f;
-  if(room.x<width){igNewLine();y=igGetCursorPosY();igGetContentRegionAvail(&room);}
-  float x=igGetCursorPosX()+fmaxf(0,room.x-width);int clicked=-1;
-  for(int i=0;i<n;i++){ImVec2 t;igCalcTextSize(&t,labels[i],NULL,true,-1);igSetCursorPos((ImVec2){x,y});x+=t.x+14+4;
-    igBeginDisabled(!enabled[i]);if(igButton(labels[i],(ImVec2){0,0}))clicked=i;igEndDisabled();
-    if(tips&&tips[i]&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",tips[i]);}
-  igPopStyleVar(1);return clicked;
+// Recycling (recycle_ui.inc, included later): every tile gets a checkbox and a click picks it instead.
+static bool inventory_recycling;
+static bool recycle_tile(int id,ImVec2 at,ImVec2 end,bool clicked);
+static void recycle_bar(const social_snapshot* d,int category);
+static void recycle_confirm_popup(const social_snapshot* d);
+static void recycle_flush(void);
+// One tile: its frame, the name and the count. The picture goes in art_lo..art_hi. True when clicked.
+static bool inventory_tile(int id,const char* name,ImU32 name_color,const char* count,ImVec2* art_lo,ImVec2* art_hi){
+  if(inventory_tile_index%inventory_tile_columns)igSameLine(0,INVENTORY_GAP);inventory_tile_index++;
+  float side=inventory_tile_side,line=igGetTextLineHeight(),art=side-12,height=6+art+4+line*2+6;
+  igPushID_Int(id);ImVec2 at;igGetCursorScreenPos(&at);bool clicked=igInvisibleButton("##inventory_tile",(ImVec2){side,height},0),hovered=igIsItemHovered(0);igPopID();
+  ImDrawList* draw=igGetWindowDrawList();ImVec2 end={at.x+side,at.y+height};
+  ImDrawList_AddRectFilled(draw,at,end,igColorConvertFloat4ToU32(igGetStyle()->Colors[hovered?ImGuiCol_ButtonHovered:ImGuiCol_ChildBg]),8,0);
+  ImDrawList_AddRect(draw,at,end,inventory_pick==id?0xffffa04c:hovered?0x80ffffff:0x30ffffff,8,0,1);
+  *art_lo=(ImVec2){at.x+6,at.y+6};*art_hi=(ImVec2){at.x+6+art,at.y+6+art};
+  // The name and the count, centred and cut to the tile.
+  ImDrawList_PushClipRect(draw,(ImVec2){at.x+4,at.y},(ImVec2){end.x-4,end.y},true);
+  const char* lines[2]={name,count};ImU32 colors[2]={name_color,igGetColorU32_Col(ImGuiCol_TextDisabled,1)};
+  for(int k=0;k<2;k++){ImVec2 size;igCalcTextSize(&size,lines[k],NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){at.x+fmaxf(4,(side-size.x)*.5f),at.y+6+art+4+line*k},colors[k],lines[k],NULL);}
+  ImDrawList_PopClipRect(draw);
+  if(hovered)igSetMouseCursor(ImGuiMouseCursor_Hand);
+  if(inventory_recycling)clicked=recycle_tile(id,at,end,clicked);
+  return clicked;
 }
-static int rewards_inventory_decorations(const social_snapshot* d){
+// The red count of new ones on the tile's corner.
+static void inventory_tile_fresh(ImVec2 art_hi,ImVec2 art_lo,int fresh){if(fresh>0)toolbar_bubble((ImVec2){art_hi.x+2,art_lo.y-2},fresh);}
+static void inventory_pick_toggle(int kind){inventory_pick=inventory_pick==kind?0:kind;}
+// How many are held, as "x 2" under the picture: the tile's second line is too short for it (user, 2026-11-30).
+static void inventory_count_badge(ImVec2 art_lo,ImVec2 art_hi,int n){
+  if(n<1)return;char text[24];snprintf(text,sizeof(text),"x %d",n);ImDrawList* draw=igGetWindowDrawList();ImVec2 ts;igCalcTextSize(&ts,text,NULL,false,-1);
+  ImVec2 lo={(art_lo.x+art_hi.x-ts.x)*.5f-6,art_hi.y-ts.y-6},hi={lo.x+ts.x+12,art_hi.y-2};
+  ImDrawList_AddRectFilled(draw,lo,hi,0xd0141414,(hi.y-lo.y)*.5f,0);ImDrawList_AddRect(draw,lo,hi,0x50ffffff,(hi.y-lo.y)*.5f,0,1);
+  ImDrawList_AddText_Vec2(draw,(ImVec2){lo.x+6,lo.y+2},igGetColorU32_Col(ImGuiCol_Text,1),text,NULL);
+}
+// kind: one decoration kind (1-4), 0 for all.
+static int rewards_inventory_decorations(const social_snapshot* d,int kind){
   int count=0;
   for(size_t i=0;i<d->decoration_count;i++){
     const social_decoration* x=&d->decorations[i];
-    if(x->count<=0||x->category<1||x->category>4)continue;
-    count++;
-    igPushID_Int(x->id);inventory_tile_begin("owned_decoration");float top=igGetCursorPosY();
-    ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){52,INVENTORY_PICTURE});
-    ImDrawList_AddRectFilled(igGetWindowDrawList(),at,(ImVec2){at.x+52,at.y+INVENTORY_PICTURE},0xff281c18,5,0);
-    decoration_sample(igGetWindowDrawList(),at,(ImVec2){at.x+52,at.y+INVENTORY_PICTURE},x->id,x->category,x->variant,x->palette);
-    igSameLine(0,8);igBeginGroup();
-    igTextUnformatted(x->name,NULL);
-    if(x->fresh>0){igSameLine(0,6);char fresh[48];snprintf(fresh,sizeof(fresh),"+%d##decoration_seen",x->fresh);
-      if(igSmallButton(fresh))run((social_command){.action=SOCIAL_INVENTORY_SEEN,.value=x->id});
-      inventory_seen_mask|=16;
-    }
-    igTextDisabled("%s · %d",decoration_category(x->category),x->count);
-    igEndGroup();
-    const bool equipped=d->equipped_decorations[x->category-1]==x->id;
-    const char* labels[2]={LocalizeLegacyText(equipped?"Remove":"Equip"),LocalizeLabel("TEXT_INVENTORY_GIFT")};bool on[2]={d->available,d->available&&self_verified(d)};
-    int clicked=inventory_tile_buttons(labels,on,NULL,2,top);
-    if(clicked==0)run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=equipped?0:x->id,.value=x->category});
-    if(clicked==1)gift_popup_open(SOCIAL_GLOBAL,0,x->id);
-    inventory_tile_end();igPopID();
+    if(x->count<=0||x->category<1||x->category>4||(kind&&x->category!=kind))continue;
+    count++;char line[48];snprintf(line,sizeof(line),"%s",decoration_category(x->category));
+    ImVec2 lo,hi;bool clicked=inventory_tile(x->id,x->name,igGetColorU32_Col(ImGuiCol_Text,1),line,&lo,&hi);bool hovered=igIsItemHovered(0);
+    // A decoration is wider than tall: its sample sits in the middle of the square.
+    float h=(hi.x-lo.x)*.62f;ImVec2 a={lo.x,lo.y+(hi.y-lo.y-h)*.5f},b={hi.x,a.y+h};ImDrawList* draw=igGetWindowDrawList();
+    ImDrawList_AddRectFilled(draw,lo,hi,0xff281c18,6,0);decoration_sample(draw,a,b,x->id,x->category,x->variant,x->palette);
+    // Worn: a green tick in the top-left corner.
+    if(d->equipped_decorations[x->category-1]==x->id){ImVec2 c={lo.x+10,lo.y+10};ImDrawList_AddCircleFilled(draw,c,8,0xff4fb04f,16);
+      ImVec2 tick[3]={{c.x-4,c.y},{c.x-1,c.y+3},{c.x+4,c.y-3}};ImDrawList_AddPolyline(draw,tick,3,0xffffffff,0,2);}
+    inventory_count_badge(lo,hi,x->count);
+    if(x->fresh>0)inventory_seen_mask|=16;
+    inventory_tile_fresh(hi,lo,x->fresh);
+    if(hovered)deco_hover(d,&x,1,x->name);
+    if(clicked){inventory_pick_toggle(x->id);if(x->fresh>0)run((social_command){.action=SOCIAL_INVENTORY_SEEN,.value=x->id});}
   }
   return count;
 }
-
-// One tile of the inventory: the item, how many, Use and Gift.
+// One tile of the inventory: the item and how many; its menu has Use and Gift.
 static void inventory_row(const social_snapshot* d,int kind,const char* count,bool usable,bool giftable){
-  igPushID_Int(kind);inventory_tile_begin("inventory_item");float top=igGetCursorPosY();
-  ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){INVENTORY_PICTURE,INVENTORY_PICTURE});gift_item_picture(at,INVENTORY_PICTURE,kind,NULL);
-  // How many of these are new: a count on the picture's corner; clicking it marks them seen.
+  // VIP items and tag slots: the number goes on the badge, the line says what it is. Points keep their amount.
+  int held=kind>=SOCIAL_ITEM_VIP7&&kind<=SOCIAL_ITEM_VIP_PERMANENT?d->wallet.vip[kind-1]:kind==SOCIAL_ITEM_TAG_SLOT?d->wallet.tag_slot_items:0;
+  const char* line=held>0?LocalizeLegacyText(kind==SOCIAL_ITEM_TAG_SLOT?"Use or gift":"Activate or gift"):count;
+  ImVec2 lo,hi;bool clicked=inventory_tile(kind,gift_item_name(kind),igColorConvertFloat4ToU32(gift_item_color(kind)),line,&lo,&hi);bool hovered=igIsItemHovered(0);
+  gift_item_picture((ImVec2){lo.x+(hi.x-lo.x)*.1f,lo.y+(hi.y-lo.y)*.1f},(hi.x-lo.x)*.8f,kind,NULL);
+  inventory_count_badge(lo,hi,held);
   int fresh=inventory_new_of(d,kind);
-  if(fresh>0){inventory_seen_mask|=1<<inventory_new_index(kind);ImVec2 corner={at.x+INVENTORY_PICTURE,at.y-2};toolbar_bubble(corner,fresh);ImVec2 mouse=igGetIO_Nil()->MousePos;float dx=mouse.x-corner.x,dy=mouse.y-corner.y-4;
-    if(dx*dx+dy*dy<=100&&igIsWindowHovered(0)){igSetMouseCursor(ImGuiMouseCursor_Hand);char tip[96];snprintf(tip,sizeof(tip),LocalizeText("TEXT_INVENTORY_NEW_ITEMS"),fresh);igSetTooltip("%s",tip);if(igIsMouseClicked_Bool(0,false))run((social_command){.action=SOCIAL_INVENTORY_SEEN,.value=kind});}}
-  igSameLine(0,10);
-  igBeginGroup();igTextColored(gift_item_color(kind),"%s",gift_item_name(kind));igTextDisabled("%s",count);igEndGroup();
-  const char* labels[2]={LocalizeLabel("TEXT_INVENTORY_USE"),LocalizeLabel("TEXT_INVENTORY_GIFT")};bool on[2]={usable,giftable};
-  const char* tips[2]={LocalizeText(kind==SOCIAL_ITEM_TAG_SLOT?"TEXT_INVENTORY_USE_TAG_SLOT":gift_vip(kind)?"TEXT_INVENTORY_USE_VIP":kind==SOCIAL_ITEM_QUEST_POINTS?"TEXT_INVENTORY_USE_QUEST":"TEXT_INVENTORY_USE_CLAN"),NULL};
-  int clicked=inventory_tile_buttons(labels,on,tips,2,top);
-  if(clicked==0){
-    if(kind==SOCIAL_ITEM_TAG_SLOT)run((social_command){.action=SOCIAL_USE_ITEM,.value=SOCIAL_ITEM_TAG_SLOT});
-    else if(gift_vip(kind))rewards_tab_request=REWARDS_TAB_VIP;
-    else if(kind==SOCIAL_ITEM_QUEST_POINTS)rewards_tab_request=REWARDS_TAB_STORE;
-    else{const social_profile* me=social_get_profile(d,d->self_id);if(me&&me->active_team_id){team_id=me->active_team_id;clan_store_focus=true;raise_window(&dashboard_open);}else show_toast(LocalizeText("TEXT_INVENTORY_NO_CLAN"),true);}
+  if(fresh>0)inventory_seen_mask|=1<<inventory_new_index(kind);
+  inventory_tile_fresh(hi,lo,fresh);
+  if(hovered){char tip[96]="";if(fresh>0)snprintf(tip,sizeof(tip),LocalizeText("TEXT_INVENTORY_NEW_ITEMS"),fresh);igSetTooltip("%s\n%s%s%s",gift_item_name(kind),count,tip[0]?"\n":"",tip);}
+  (void)usable;(void)giftable;
+  if(clicked){inventory_pick_toggle(kind);if(fresh>0)run((social_command){.action=SOCIAL_INVENTORY_SEEN,.value=kind});}
+}
+// The player's VIP status in two lines: what it is and until when. The VIP tab and an inventory VIP item's details.
+static void vip_status_text(const social_snapshot* d){
+  const social_profile* me=social_get_profile(d,d->self_id);bool vip=me&&me->vip;time_t now=time(NULL);
+  if(vip&&d->wallet.vip_permanent){igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT"));igTextDisabled("%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT_HINT"));}
+  else if(vip&&d->wallet.vip_until>now){char left[48],date[64],line[160];struct tm* t=localtime(&d->wallet.vip_until);strftime(date,sizeof(date),"%Y-%m-%d %H:%M",t);
+    igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_TIMED"));snprintf(line,sizeof(line),LocalizeText("TEXT_VIP_STATUS_UNTIL"),date,gift_time_left(d->wallet.vip_until-now,left,sizeof(left)));igTextDisabled("%s",line);}
+  else if(vip){igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT"));}
+  else{igTextUnformatted(LocalizeText("TEXT_VIP_STATUS_NONE"),NULL);igTextDisabled("%s",LocalizeText("TEXT_VIP_STATUS_NONE_HINT"));}
+}
+static void vip_bonus_list(bool effects); // vip_bonuses.inc
+// Chests in the inventory (store_ui.inc, included later).
+static bool chest_pick(int id);
+static int inventory_chest_tiles(const social_snapshot* d);
+static bool inventory_chest_held(const social_snapshot* d,int id);
+static void inventory_chest_details(const social_snapshot* d,int id);
+static int store_chests_held(const social_snapshot* d,int kind);
+// Whether the player still holds the item (the details close when the last one is used or gifted).
+static bool inventory_held(const social_snapshot* d,int kind){
+  if(chest_pick(kind))return inventory_chest_held(d,kind);
+  if(decoration_item(kind)){const social_decoration* x=decoration_find(d,kind);return x&&x->count>0;}
+  if(gift_vip(kind))return d->wallet.vip[kind-1]>0;
+  if(kind==SOCIAL_ITEM_TAG_SLOT)return d->wallet.tag_slot_items>0;
+  if(kind==SOCIAL_ITEM_QUEST_POINTS)return d->self_points>0;
+  return kind==SOCIAL_ITEM_CLAN_POINTS&&d->wallet.clan_points>0;
+}
+// A row of buttons, centred.
+static void inventory_detail_buttons(const char* const* labels,const bool* enabled,const bool* green,const char* const* tips,int n,int* clicked){
+  float width=0;for(int i=0;i<n;i++)width+=action_width(labels[i])+(i?igGetStyle()->ItemSpacing.x:0);center_row(width);*clicked=-1;
+  for(int i=0;i<n;i++){if(i)igSameLine(0,-1);igBeginDisabled(!enabled[i]);bool hit=green[i]?colored_action(labels[i],true):igButton(labels[i],(ImVec2){0,0});igEndDisabled();
+    if(hit)*clicked=i;if(tips&&tips[i]&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",tips[i]);}
+}
+// A decoration's previews, in sub tabs (user, 2026-11-29): Packs (the packs it is in, each with Equip pack, which wears
+// every one of the pack's decorations the player owns), then Avatar, Card and Profile, the player's own picture, card
+// and profile wearing it. The tab of its own kind is chosen when the item is opened.
+static void inventory_decoration_preview(const social_snapshot* d,const social_decoration* x){
+  static int opened_for;bool choose=opened_for!=x->id;opened_for=x->id;
+  static social_profile p;const social_profile* me=social_get_profile(d,d->self_id);
+  if(me)p=*me;else{memset(&p,0,sizeof(p));snprintf(p.name,sizeof(p.name),"Vlither");}
+  deco_wear(&p,x);
+  // Fonts show on the card, where names are seen most.
+  const int own=x->category==1?1:x->category==4?3:2;
+  if(!igBeginTabBar("##inventory_deco_tabs",0))return;
+  ImDrawList* draw=igGetWindowDrawList();ImVec2 room,at;
+  const char* names[4]={LocalizeLegacyText("Packs"),LocalizeText("TEXT_DECO_AVATAR_TAB"),LocalizeLegacyText("Card"),LocalizeText("TEXT_DECO_PROFILE_TAB")};
+  for(int tab=0;tab<4;tab++){
+    char label[96];snprintf(label,sizeof(label),"%s###inventory_deco_tab%d",names[tab],tab);
+    if(!igBeginTabItem(label,NULL,choose&&tab==own?ImGuiTabItemFlags_SetSelected:0))continue;
+    igSpacing();igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);
+    if(tab==0){
+      int shown=0;
+      for(size_t i=0;i<d->decoration_pack_count;i++){const social_decoration_pack* pack=&d->decoration_packs[i];bool in=false;for(int k=0;k<4;k++)in|=pack->items[k]==x->id;if(!in)continue;
+        shown++;igPushID_Int(pack->id);igSeparatorText(pack->name);
+        // Its decorations side by side, a tick on those the player owns.
+        int owned=0,count=0;for(int k=0;k<4;k++)if(pack->items[k])count++;
+        float gap=6,w=count?(room.x-(count-1)*gap)/count:room.x,h=fminf(56,w*.6f);igGetCursorScreenPos(&at);int slot=0;
+        for(int k=0;k<4;k++){const social_decoration* item=pack->items[k]?decoration_find(d,pack->items[k]):NULL;if(!item)continue;
+          ImVec2 lo={at.x+slot*(w+gap),at.y},hi={lo.x+w,lo.y+h};slot++;
+          ImDrawList_AddRectFilled(draw,lo,hi,0xff281c18,6,0);decoration_sample(draw,lo,hi,item->id,item->category,item->variant,item->palette);
+          if(item->count>0){owned++;ImVec2 c={hi.x-9,lo.y+9};ImDrawList_AddCircleFilled(draw,c,7,0xff4fb04f,16);ImVec2 tick[3]={{c.x-3.5f,c.y},{c.x-1,c.y+2.5f},{c.x+3.5f,c.y-2.5f}};ImDrawList_AddPolyline(draw,tick,3,0xffffffff,0,2);}
+          if(igIsMouseHoveringRect(lo,hi,true))igSetTooltip("%s: %s",decoration_category(item->category),item->name);}
+        igDummy((ImVec2){room.x,h});
+        char line[96];snprintf(line,sizeof(line),"%d / %d %s",owned,count,LocalizeLegacyText("Owned"));centered_heading(line,(ImVec4){.65f,.7f,.75f,1});
+        const char* equip=LocalizeLegacyText("Equip pack");center_row(action_width(equip));
+        igBeginDisabled(!owned||!d->available);if(colored_action(equip,true))run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=pack->id});igEndDisabled();
+        if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",LocalizeText("TEXT_INVENTORY_EQUIP_PACK_TIP"));
+        igPopID();}
+      if(!shown)centered_heading(LocalizeText("TEXT_INVENTORY_NO_PACK"),(ImVec4){.65f,.7f,.75f,1});
+    }else if(tab==1){
+      float h=150;ImVec2 end={at.x+room.x,at.y+h};igDummy((ImVec2){room.x,h});
+      ImDrawList_AddRectFilled(draw,at,end,0xff281a12,10,0);draw_avatar(d,&p,(ImVec2){(at.x+end.x)*.5f,(at.y+end.y)*.5f},48);
+    }else if(tab==2){
+      float h=64;ImVec2 end={at.x+room.x,at.y+h};igDummy((ImVec2){room.x,h});
+      ImDrawList_AddRectFilled(draw,at,end,igColorConvertFloat4ToU32(igGetStyle()->Colors[ImGuiCol_ChildBg]),4,0);
+      decoration_panel(draw,at,end,dfx_template(p.decoration_ids[1],p.decorations[1]),p.decoration_colors[1],false);dfx_panel(draw,at,end,p.decoration_ids[1],2,true);
+      draw_avatar(d,&p,(ImVec2){at.x+30,at.y+h*.5f},22);
+      ImDrawList_PushClipRect(draw,at,end,true);deco_name(draw,&p,(ImVec2){at.x+60,at.y+12},igGetFontSize());
+      ImDrawList_AddText_Vec2(draw,(ImVec2){at.x+60,at.y+14+igGetFontSize()},igGetColorU32_Col(ImGuiCol_TextDisabled,1),LocalizeLegacyText("As others see you in lists"),NULL);ImDrawList_PopClipRect(draw);
+      dfx_panel(draw,at,end,p.decoration_ids[1],2,false);
+    }else{
+      float h=180;ImVec2 end={at.x+room.x,at.y+h};igDummy((ImVec2){room.x,h});
+      ImDrawList_AddRectFilled(draw,at,end,0xff281a12,10,0);
+      decoration_panel(draw,at,end,dfx_template(p.decoration_ids[3],p.decorations[3]),p.decoration_colors[3],true);dfx_panel(draw,at,end,p.decoration_ids[3],4,true);
+      ImVec2 middle={(at.x+end.x)*.5f,at.y+62};draw_avatar(d,&p,middle,32);
+      {ImFont* font=decoration_name_font(p.decorations[2]);if(!font)font=igGetFont();ImVec2 size;ImFont_CalcTextSizeA(&size,font,22,FLT_MAX,0,p.name,NULL,NULL);deco_name(draw,&p,(ImVec2){middle.x-size.x*.5f,at.y+104},22);}
+      {char handle[48];snprintf(handle,sizeof(handle),"@%s",p.handle);ImVec2 size;igCalcTextSize(&size,handle,NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){middle.x-size.x*.5f,at.y+136},igGetColorU32_Col(ImGuiCol_TextDisabled,1),handle,NULL);}
+      dfx_panel(draw,at,end,p.decoration_ids[3],4,false);
+    }
+    igEndTabItem();
   }
-  if(clicked==1)gift_popup_open(SOCIAL_GLOBAL,0,kind);
-  inventory_tile_end();igPopID();
+  igEndTabBar();
+}
+// The details column: the item's picture (a decoration on the player's own profile), how many, what it is, and the
+// buttons that fit it. A VIP item also shows the player's VIP status and every VIP bonus.
+static void inventory_details(const social_snapshot* d){
+  if(chest_pick(inventory_pick)){inventory_chest_details(d,inventory_pick);return;}
+  int kind=inventory_pick;const social_decoration* x=decoration_item(kind)?decoration_find(d,kind):NULL;char text[256],n[24];
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);
+  ImVec2 room;igGetContentRegionAvail(&room);
+  ui_social_begin_child("inventory_details",(ImVec2){0,fmaxf(320,room.y-igGetTextLineHeightWithSpacing()*2)},ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0);
+  // The name, and the close button in the corner.
+  {const char* name=x?x->name:gift_item_name(kind);ImVec4 color=x?(ImVec4){.9f,.94f,1,1}:gift_item_color(kind);
+   float close=igGetFrameHeight();igGetContentRegionAvail(&room);
+   ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize*1.2f);
+   igPushTextWrapPos(igGetCursorPosX()+room.x-close-6);igTextColored(color,"%s",name);igPopTextWrapPos();if(bold)igPopFont();
+   ImVec2 after;igGetCursorPos(&after);igSetCursorPos((ImVec2){igGetCursorPosX()+room.x-close,igGetStyle()->WindowPadding.y});
+   if(icon_button("##inventory_details_close",0xea0f,close))inventory_pick=0;if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_CLOSE_7D9EB7AC"));igSetCursorPos(after);}
+  if(x)igTextDisabled("%s",decoration_category(x->category));
+  igSpacing();
+  // The picture.
+  igGetContentRegionAvail(&room);
+  if(x){ImVec2 at;igGetCursorScreenPos(&at);float h=fminf(140,room.x*.5f);ImVec2 end={at.x+room.x,at.y+h};igDummy((ImVec2){room.x,h});
+    ImDrawList_AddRectFilled(igGetWindowDrawList(),at,end,0xff281c18,8,0);decoration_sample(igGetWindowDrawList(),at,end,x->id,x->category,x->variant,x->palette);
+    igSpacing();inventory_decoration_preview(d,x);}
+  else{float side=fminf(112,room.x*.5f);ImVec2 at;igSetCursorPosX(igGetCursorPosX()+(room.x-side)*.5f);igGetCursorScreenPos(&at);igDummy((ImVec2){side,side});gift_item_picture(at,side,kind,NULL);}
+  igSpacing();
+  // How many.
+  if(x)snprintf(text,sizeof(text),LocalizeText("TEXT_GIFT_IN_INVENTORY"),x->count);
+  else if(kind==SOCIAL_ITEM_QUEST_POINTS)snprintf(text,sizeof(text),LocalizeText("TEXT_INVENTORY_SCALES"),points_text(d->self_points,n,sizeof(n)));
+  else if(kind==SOCIAL_ITEM_CLAN_POINTS)snprintf(text,sizeof(text),LocalizeText("TEXT_INVENTORY_POINTS"),points_text(d->wallet.clan_points,n,sizeof(n)));
+  else snprintf(text,sizeof(text),LocalizeText("TEXT_GIFT_IN_INVENTORY"),kind==SOCIAL_ITEM_TAG_SLOT?d->wallet.tag_slot_items:d->wallet.vip[kind-1]);
+  centered_heading(text,(ImVec4){1,.82f,.48f,1});
+  igSpacing();
+  // What it is.
+  igPushTextWrapPos(0);
+  if(x){const dfx_item* full=dfx_item_by_id(x->id);igTextUnformatted(full&&full->description[0]?full->description:LocalizeText("TEXT_INVENTORY_DESC_DECORATION"),NULL);
+    if(d->equipped_decorations[x->category-1]==x->id)igTextColored((ImVec4){.7f,.82f,1,1},"%s",LocalizeLegacyText("Equipped"));}
+  else if(gift_vip(kind)){const social_profile* me=social_get_profile(d,d->self_id);bool vip=me&&me->vip,permanent=vip&&d->wallet.vip_permanent;
+    igTextUnformatted(LocalizeText("TEXT_INVENTORY_DESC_VIP"),NULL);igTextDisabled("%s",LocalizeText(kind==SOCIAL_ITEM_VIP_PERMANENT?"TEXT_VIP_ITEM_PERMANENT_HINT":vip&&!permanent?"TEXT_VIP_ITEM_ADDS":"TEXT_VIP_ITEM_STARTS"));}
+  else if(kind==SOCIAL_ITEM_TAG_SLOT){snprintf(text,sizeof(text),LocalizeText("TEXT_STORE_TAG_SLOT_HINT"),d->wallet.tag_slots,d->wallet.tag_slots_max);igTextUnformatted(text,NULL);}
+  else igTextUnformatted(LocalizeText(kind==SOCIAL_ITEM_QUEST_POINTS?"TEXT_INVENTORY_DESC_QUEST":"TEXT_INVENTORY_DESC_CLAN"),NULL);
+  igPopTextWrapPos();
+  igSpacing();
+  // The buttons that fit it.
+  int clicked;const bool can_gift=d->available&&(!x||self_verified(d));
+  if(x){const bool on=d->equipped_decorations[x->category-1]==x->id;
+    const char* labels[2]={LocalizeLegacyText(on?"Remove":"Equip"),LocalizeLabel("TEXT_INVENTORY_GIFT")};bool enabled[2]={d->available,can_gift},green[2]={!on,false};
+    inventory_detail_buttons(labels,enabled,green,NULL,2,&clicked);
+    if(clicked==0)run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=on?0:x->id,.value=x->category});
+    if(clicked==1)gift_popup_open(SOCIAL_GLOBAL,0,x->id);}
+  else if(gift_vip(kind)){const social_profile* me=social_get_profile(d,d->self_id);bool permanent=me&&me->vip&&d->wallet.vip_permanent;
+    const char* labels[2]={LocalizeLabel("TEXT_VIP_ACTIVATE"),LocalizeLabel("TEXT_INVENTORY_GIFT")};bool enabled[2]={!permanent&&d->available,d->available},green[2]={true,false};
+    const char* tips[2]={permanent?LocalizeText("TEXT_VIP_ALREADY_PERMANENT"):NULL,NULL};
+    inventory_detail_buttons(labels,enabled,green,tips,2,&clicked);
+    if(clicked==0&&run((social_command){.action=SOCIAL_USE_ITEM,.value=kind}))reward_fx_sent(SOCIAL_USE_ITEM,kind,true);
+    if(clicked==1)gift_popup_open(SOCIAL_GLOBAL,0,kind);}
+  else{const bool tag=kind==SOCIAL_ITEM_TAG_SLOT;double points=kind==SOCIAL_ITEM_QUEST_POINTS?d->self_points:d->wallet.clan_points;
+    const char* labels[2]={LocalizeLabel("TEXT_INVENTORY_USE"),LocalizeLabel("TEXT_INVENTORY_GIFT")};bool enabled[2]={tag?d->wallet.tag_slots_buy&&d->available:true,d->available&&(tag||points>=1)},green[2]={true,false};
+    const char* tips[2]={LocalizeText(tag?"TEXT_INVENTORY_USE_TAG_SLOT":kind==SOCIAL_ITEM_QUEST_POINTS?"TEXT_INVENTORY_USE_QUEST":"TEXT_INVENTORY_USE_CLAN"),NULL};
+    inventory_detail_buttons(labels,enabled,green,tips,2,&clicked);
+    if(clicked==0){
+      if(tag)run((social_command){.action=SOCIAL_USE_ITEM,.value=SOCIAL_ITEM_TAG_SLOT});
+      else if(kind==SOCIAL_ITEM_QUEST_POINTS)rewards_tab_request=REWARDS_TAB_STORE;
+      else{const social_profile* me=social_get_profile(d,d->self_id);if(me&&me->active_team_id){team_id=me->active_team_id;clan_store_focus=true;raise_window(&dashboard_open);}else show_toast(LocalizeText("TEXT_INVENTORY_NO_CLAN"),true);}}
+    if(clicked==1)gift_popup_open(SOCIAL_GLOBAL,0,kind);}
+  // VIP: the status and everything it brings.
+  if(gift_vip(kind)){igSpacing();igSeparatorText(LocalizeText("TEXT_VIP_BONUSES_TITLE"));vip_status_text(d);igSpacing();vip_bonus_list(social_env&&social_env->usr->usrs.enhanced_visuals);}
+  igEndChild();igPopStyleColor(1);
 }
 static void rewards_inventory_tab(const social_snapshot* d){
   ui_settings_mark_seen("REWARDS_INVENTORY_TAB");inventory_shown_frame=igGetFrameCount();rewards_balance(d);
-  igSpacing();
   static int category=0;
+  recycle_bar(d,category);
   int rows=0;char count[64];
   // New counts left on items no longer held are cleared once the inventory was shown.
   for(int i=0;i<4;i++)if(d->wallet.new_items[i]>0&&!inventory_new_held(d,i))inventory_seen_mask|=1<<i;
   // The category sidebar: as wide as its longest name, so no label is cut off.
-  static const char* const categories[]={"All","Decoration","VIP","Currency"};
-  const ImGuiStyle* style=igGetStyle();float pad=ui_social_window_padding(style->WindowPadding).x,widest=0;
-  for(int i=0;i<4;i++){ImVec2 size;igCalcTextSize(&size,LocalizeLegacyText(categories[i]),NULL,true,-1);if(size.x>widest)widest=size.x;}
+  static const char* const categories[]={"All","Decoration","VIP","Currency","Chests"};
+  // Chests (2026-11-29) came later: shown while there are some, with their own bubble (INVENTORY_CHESTS).
+  const int category_count=store_chests_held(d,0)>0?5:4;if(category>=category_count)category=0;
+  // Decoration opens its kinds under it as a tree (user, 2026-11-29): Decoration itself lists them all, a kind only
+  // its own. Choosing another category folds them away again.
+  static int deco_kind;if(category!=1)deco_kind=0;
+  const char* kinds[4]={LocalizeText("TEXT_DECO_AVATAR_TAB"),LocalizeLegacyText("Card"),LocalizeText("TEXT_DECO_NAME_TAB"),LocalizeText("TEXT_DECO_PROFILE_TAB")};
+  const ImGuiStyle* style=igGetStyle();float pad=ui_social_window_padding(style->WindowPadding).x,widest=0,indent=igGetFontSize()*1.3f;
+  for(int i=0;i<category_count;i++){ImVec2 size;igCalcTextSize(&size,LocalizeLegacyText(categories[i]),NULL,true,-1);if(size.x+(i==4?ui_settings_new_bubble_width()+6:0)>widest)widest=size.x+(i==4?ui_settings_new_bubble_width()+6:0);}
+  if(category==1)for(int i=0;i<4;i++){ImVec2 size;igCalcTextSize(&size,kinds[i],NULL,true,-1);if(size.x+indent>widest)widest=size.x+indent;}
   float sidebar=widest+pad*2+style->FramePadding.x*2+4;
-  if(!igBeginTable("##inventory_categories",2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0))return;
+  if(inventory_pick&&!inventory_held(d,inventory_pick))inventory_pick=0;
+  ImVec2 whole;igGetContentRegionAvail(&whole);const bool details=inventory_pick!=0;
+  if(!igBeginTable("##inventory_categories",details?3:2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0))return;
   igTableSetupColumn("Category",ImGuiTableColumnFlags_WidthFixed,sidebar,0);
   igTableSetupColumn("Items",ImGuiTableColumnFlags_WidthStretch,0,0);
+  if(details)igTableSetupColumn("Details",ImGuiTableColumnFlags_WidthFixed,fminf(360,fmaxf(240,whole.x*.34f)),0);
   igTableNextColumn();
   ui_social_begin_child("inventory_filters",(ImVec2){sidebar,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY,0);
   igPushStyleVar_Vec2(ImGuiStyleVar_SelectableTextAlign,(ImVec2){0,.5f});
-  for(int i=0;i<4;i++)if(igSelectable_Bool(LocalizeLegacyText(categories[i]),category==i,0,(ImVec2){0,igGetFrameHeight()}))category=i;
+  for(int i=0;i<category_count;i++){
+    if(igSelectable_Bool(LocalizeLegacyText(categories[i]),category==i&&!(i==1&&deco_kind),0,(ImVec2){0,igGetFrameHeight()})){category=i;deco_kind=0;}
+    if(i==4){if(category==4)ui_settings_mark_seen("INVENTORY_CHESTS");else item_new_bubble("INVENTORY_CHESTS");}
+    if(i!=1||category!=1)continue;
+    for(int k=1;k<=4;k++){
+      char label[96];snprintf(label,sizeof(label),"##inventory_kind%d",k);ImVec2 lo,hi;
+      if(igSelectable_Bool(label,deco_kind==k,0,(ImVec2){0,igGetFrameHeight()}))deco_kind=k;
+      igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+      // The tree: a line down from Decoration, a branch to each kind, the last one ending in a corner.
+      ImDrawList* draw=igGetWindowDrawList();ImU32 line=0x70a0a0a0;float x=lo.x+style->FramePadding.x+indent*.35f,mid=(lo.y+hi.y)*.5f;
+      ImDrawList_AddLine(draw,(ImVec2){x,lo.y-style->ItemSpacing.y},(ImVec2){x,k==4?mid:hi.y},line,1);ImDrawList_AddLine(draw,(ImVec2){x,mid},(ImVec2){x+indent*.45f,mid},line,1);
+      ImDrawList_AddText_Vec2(draw,(ImVec2){lo.x+style->FramePadding.x+indent,mid-igGetFontSize()*.5f},igGetColorU32_Col(ImGuiCol_Text,1),kinds[k-1],NULL);}
+  }
   igPopStyleVar(1);
   igEndChild();
   igTableNextColumn();
@@ -588,25 +721,24 @@ static void rewards_inventory_tab(const social_snapshot* d){
   // Snake tag slots: Use adds one to the player's own (while there is room for one), Gift sends it on.
   if(category==0&&d->wallet.tag_slot_items>0){snprintf(count,sizeof(count),LocalizeText("TEXT_GIFT_IN_INVENTORY"),d->wallet.tag_slot_items);inventory_row(d,SOCIAL_ITEM_TAG_SLOT,count,d->wallet.tag_slots_buy,true);rows++;}
   char n[24];
-  if((category==0||category==3)&&d->self_points>0){snprintf(count,sizeof(count),LocalizeText("TEXT_INVENTORY_POINTS"),points_text(d->self_points,n,sizeof(n)));inventory_row(d,SOCIAL_ITEM_QUEST_POINTS,count,true,d->self_points>=1);rows++;}
+  if((category==0||category==3)&&d->self_points>0){snprintf(count,sizeof(count),LocalizeText("TEXT_INVENTORY_SCALES"),points_text(d->self_points,n,sizeof(n)));inventory_row(d,SOCIAL_ITEM_QUEST_POINTS,count,true,d->self_points>=1);rows++;}
   if((category==0||category==3)&&d->wallet.clan_points>0){snprintf(count,sizeof(count),LocalizeText("TEXT_INVENTORY_POINTS"),points_text(d->wallet.clan_points,n,sizeof(n)));inventory_row(d,SOCIAL_ITEM_CLAN_POINTS,count,true,d->wallet.clan_points>=1);rows++;}
-  if(category<=1)rows+=rewards_inventory_decorations(d);
+  if(category<=1)rows+=rewards_inventory_decorations(d,category==1?deco_kind:0);
+  if(category==0||category==4)rows+=inventory_chest_tiles(d);
+  if(inventory_recycling)recycle_flush();
   if(!rows){char empty[160];snprintf(empty,sizeof(empty),"%s",LocalizeText("TEXT_INVENTORY_EMPTY"));char* cut=strchr(empty,'\n');if(cut)*cut=0;
     igDummy((ImVec2){0,6});centered_heading(empty,(ImVec4){.65f,.7f,.75f,1});center_row(action_width(LocalizeText("TEXT_GIFT_OPEN_STORE")));if(igButton(LocalizeLabel("TEXT_GIFT_OPEN_STORE"),(ImVec2){0,0}))rewards_tab_request=REWARDS_TAB_STORE;}
   {char received[96];snprintf(received,sizeof(received),LocalizeText("TEXT_INVENTORY_RECEIVED"),d->wallet.received,d->wallet.receive_limit);igSpacing();centered_heading(received,(ImVec4){.55f,.6f,.66f,1});}
+  if(details){igTableNextColumn();inventory_details(d);}
   igEndTable();
-  gift_popup(d);
+  gift_popup(d);recycle_confirm_popup(d);
 }
 static void rewards_vip_tab(const social_snapshot* d){
   ui_settings_mark_seen("REWARDS_VIP_TAB");
-  const social_profile* me=social_get_profile(d,d->self_id);bool vip=me&&me->vip;time_t now=time(NULL);
+  const social_profile* me=social_get_profile(d,d->self_id);bool vip=me&&me->vip;
   rewards_card_begin("vip_status");
   ImVec2 gem;igGetCursorScreenPos(&gem);igDummy((ImVec2){48,48});draw_vip_badge(gem,48,false);igSameLine(0,12);igBeginGroup();
-  if(vip&&d->wallet.vip_permanent){igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT"));igTextDisabled("%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT_HINT"));}
-  else if(vip&&d->wallet.vip_until>now){char left[48],date[64],line[160];struct tm* t=localtime(&d->wallet.vip_until);strftime(date,sizeof(date),"%Y-%m-%d %H:%M",t);
-    igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_TIMED"));snprintf(line,sizeof(line),LocalizeText("TEXT_VIP_STATUS_UNTIL"),date,gift_time_left(d->wallet.vip_until-now,left,sizeof(left)));igTextDisabled("%s",line);}
-  else if(vip){igTextColored((ImVec4){.77f,.55f,1,1},"%s",LocalizeText("TEXT_VIP_STATUS_PERMANENT"));}
-  else{igTextUnformatted(LocalizeText("TEXT_VIP_STATUS_NONE"),NULL);igTextDisabled("%s",LocalizeText("TEXT_VIP_STATUS_NONE_HINT"));}
+  vip_status_text(d);
   igEndGroup();rewards_card_end();
   igSeparatorText(LocalizeText("TEXT_VIP_ITEMS"));
   bool permanent=vip&&d->wallet.vip_permanent;int rows=0;
@@ -622,11 +754,14 @@ static void rewards_vip_tab(const social_snapshot* d){
   if(!rows){centered_heading(LocalizeText("TEXT_VIP_NO_ITEMS"),(ImVec4){.65f,.7f,.75f,1});center_row(action_width(LocalizeText("TEXT_GIFT_OPEN_STORE")));if(igButton(LocalizeLabel("TEXT_GIFT_OPEN_STORE"),(ImVec2){0,0}))rewards_tab_request=REWARDS_TAB_STORE;}
   gift_popup(d);
 }
+// Where the Inventory tab button was last drawn: reward animations fly into it (reward_fx.inc).
+static struct {ImVec2 lo,hi;int frame;} rewards_inventory_tab_rect;
 // A Rewards tab, brought forward when asked for, with its "New" bubble until it has been shown.
 static bool rewards_tab(ImWchar icon,const char* key,int tab,const char* new_key){
   ImGuiTabItemFlags flags=rewards_tab_request==tab?ImGuiTabItemFlags_SetSelected:0;if(rewards_tab_request==tab)rewards_tab_request=-1;
   bool open=icon_tab(icon,key,flags);
   // The Inventory tab: how many new items wait in it.
+  if(tab==REWARDS_TAB_INVENTORY){igGetItemRectMin(&rewards_inventory_tab_rect.lo);igGetItemRectMax(&rewards_inventory_tab_rect.hi);rewards_inventory_tab_rect.frame=igGetFrameCount();}
   if(tab==REWARDS_TAB_INVENTORY){const social_snapshot* d=social_service_get(&service);int fresh=inventory_new_total(d);if(fresh>0){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+2},fresh);}}
   if(new_key&&!ui_settings_seen(new_key)){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()+4,lo.y-igGetFontSize()*.5f,igGetFontSize(),new_key);}
   return open;

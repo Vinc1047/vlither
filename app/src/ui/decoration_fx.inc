@@ -25,7 +25,7 @@ typedef struct dfx_design{
   bool base;int glow,background,background2,text,text2,text_glow;float glow_size,glow_pulse,bg_alpha;
   int layer_count,particle_count;dfx_layer layers[DFX_LAYERS];dfx_particle particles[DFX_PARTICLES];
 }dfx_design;
-typedef struct dfx_item{int id,category,template_id,currency,price,requirement,palette[2];bool available,has_design;char name[161],description[401];dfx_design design;}dfx_item;
+typedef struct dfx_item{int id,category,template_id,currency,price,requirement,target,palette[2];bool available,has_design;char name[161],description[401];dfx_design design;}dfx_item;
 typedef struct dfx_pack{int id,items[4],currency,price,requirement;bool available;char name[161],description[401];}dfx_pack;
 typedef struct dfx_art{char hash[17],name[161];int w,h;long long created;}dfx_art;
 static struct{int revision,asked;bool loaded;dfx_item* items;int item_count;dfx_pack* packs;int pack_count;dfx_art* art;int art_count;double failed_at;
@@ -65,7 +65,7 @@ static void dfx_parse_design(struct mg_str j,dfx_design* d){
 }
 static void dfx_parse_item(struct mg_str item,dfx_item* x){
   memset(x,0,sizeof(*x));x->id=(int)dfx_num(item,"$.id",0);x->category=(int)dfx_num(item,"$.category",1);x->template_id=(int)dfx_num(item,"$.template",0);
-  x->currency=(int)dfx_num(item,"$.currency",4);x->price=(int)dfx_num(item,"$.price",0);x->requirement=(int)dfx_num(item,"$.requirement",0);
+  x->currency=(int)dfx_num(item,"$.currency",4);x->price=(int)dfx_num(item,"$.price",0);x->requirement=(int)dfx_num(item,"$.requirement",0);x->target=(int)dfx_num(item,"$.target",0);
   x->palette[0]=(int)dfx_num(item,"$.palette[0]",0);x->palette[1]=(int)dfx_num(item,"$.palette[1]",0);x->available=dfx_bool(item,"$.available");
   dfx_str(item,"$.name",x->name,sizeof(x->name));dfx_str(item,"$.description",x->description,sizeof(x->description));
   struct mg_str design=mg_json_get_tok(item,"$.design");if(design.len&&design.buf[0]=='{'){x->has_design=true;dfx_parse_design(design,&x->design);}

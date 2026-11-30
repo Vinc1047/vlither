@@ -1,5 +1,6 @@
 // Reward animations (NEXT_FEATURE_SET_3.md C1). Included by social_ui.c after gifts_ui.inc.
-// - A confirmed purchase or mail claim flies its rewards from the Buy or Claim button into the backpack in the bottom-right corner:
+// - A confirmed purchase or mail claim flies its rewards from the Buy or Claim button into the backpack in the bottom-right corner
+//   (into the Inventory tab button instead while the Rewards Center shows its tabs):
 //   scale 1 at the button, 0.1 at the backpack, a quick fade over the last fifth, sparks trailing behind it.
 // - The backpack stays 5 s after the last item lands (as long as it is hovered); clicking it opens the inventory.
 // - Using VIP shows the full-screen "VIP Active!" screen in the VIP blue: light rays, glow, the diamond popping in
@@ -14,7 +15,7 @@
 #define RFX_FLIGHT_TIME .9
 #define RFX_BAG_STAY 5.0
 #define RFX_VIP_TIME 3.4
-typedef struct {int kind;ImWchar glyph;int medal;ImU32 color;} rfx_item;
+typedef struct {int kind;ImWchar glyph;int medal;ImU32 color;int chest;} rfx_item; // chest: kind*8+tier of a bought chest, 0 otherwise
 typedef struct {rfx_item items[RFX_BATCH_ITEMS];int count;} rfx_batch;
 typedef struct {int action;social_id announcement_id;rfx_batch batch;ImVec2 from;double asked;bool vip_use;} rfx_wait;
 typedef struct {rfx_item item;ImVec2 from,mid;double start;float spawn;bool launched;} rfx_flight;
@@ -29,8 +30,10 @@ static struct {bool shown;double since,last_land,bounce;int count;float alpha;bo
 static struct {bool on;double start,closing;int kind;time_t until;bool permanent;float spawn;} rfx_vip;
 static rfx_spark rfx_vip_sparks[160];static int rfx_vip_spark_count;
 
+static void chest_draw(ImDrawList* draw,ImVec2 c,float size,int kind,int tier,float open,float glow,float alpha,float t);
 static bool reward_fx_enabled(void){return social_env&&social_env->usr->usrs.reward_fx;}
 static ImVec4 rfx_color(rfx_item item){
+  if(item.chest){static const ImVec4 tiers[4]={{.9f,.58f,.3f,1},{.86f,.9f,.95f,1},{1,.8f,.25f,1},{.45f,.85f,1,1}};return tiers[(item.chest%8-1)&3];}
   if(gift_vip(item.kind)||item.medal<0)return (ImVec4){.35f,.78f,1,1};
   if(item.kind)return gift_item_color(item.kind);
   ImVec4 color;igColorConvertU32ToFloat4(&color,item.color);
@@ -44,6 +47,12 @@ static void rfx_fade(ImDrawList* draw,int first,float a){
   for(int i=first;i<draw->VtxBuffer.Size;i++){ImU32 col=draw->VtxBuffer.Data[i].col;unsigned alpha=(unsigned)((col>>24&0xff)*a);draw->VtxBuffer.Data[i].col=(col&0x00ffffffu)|(alpha<<24);}
 }
 static ImVec2 rfx_bag_center(void){ImGuiViewport* v=igGetMainViewport();return (ImVec2){v->WorkPos.x+v->WorkSize.x-14-26,v->WorkPos.y+v->WorkSize.y-14-26};}
+// The Inventory tab button drawn this frame or the last one: items fly there and no backpack is needed.
+static bool rfx_to_tab(void){return rewards_inventory_tab_rect.frame>0&&igGetFrameCount()-rewards_inventory_tab_rect.frame<=1;}
+static ImVec2 rfx_target(void){
+  if(!rfx_to_tab())return rfx_bag_center();
+  return (ImVec2){(rewards_inventory_tab_rect.lo.x+rewards_inventory_tab_rect.hi.x)*.5f,(rewards_inventory_tab_rect.lo.y+rewards_inventory_tab_rect.hi.y)*.5f};
+}
 static void rfx_spark_add(rfx_spark* list,int* count,int max,ImVec2 at,float speed,float life,float size,ImVec4 c){
   if(*count>=max)return;float angle=rfx_rand()*6.2831853f,v=rfx_rand()*speed;
   list[(*count)++]=(rfx_spark){at,{cosf(angle)*v,sinf(angle)*v},0,life*(.8f+rfx_rand()*.5f),size*(.6f+rfx_rand()*.6f),.96f,0,c};
@@ -73,7 +82,7 @@ static void reward_fx_mail_sent(social_id announcement_id,const rfx_batch* batch
 static int reward_fx_partner_kind(const char* kind){return !strcmp(kind,"vip7")?SOCIAL_ITEM_VIP7:!strcmp(kind,"vip30")?SOCIAL_ITEM_VIP30:!strcmp(kind,"vipperm")?SOCIAL_ITEM_VIP_PERMANENT:SOCIAL_ITEM_QUEST_POINTS;}
 
 static void rfx_fly(const rfx_wait* w){
-  ImVec2 to=rfx_bag_center();
+  ImVec2 to=rfx_target();
   ImVec2 mid={(w->from.x+to.x)*.5f+40,fminf(w->from.y,to.y)-70};
   double now=igGetTime();
   for(int i=0;i<w->batch.count&&rfx_flight_count<RFX_FLIGHTS;i++){
@@ -81,7 +90,7 @@ static void rfx_fly(const rfx_wait* w){
     rfx_flights[rfx_flight_count++]=(rfx_flight){.item=w->batch.items[i],.from=w->from,.mid=mid,.start=start};
     rfx_bag.last_land=fmax(rfx_bag.last_land,start+RFX_FLIGHT_TIME);
   }
-  if(!rfx_bag.shown){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}
+  if(!rfx_bag.shown&&!rfx_to_tab()){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}
 }
 static void rfx_vip_start(const social_snapshot* d,int kind){
   const social_profile* me=social_get_profile(d,d->self_id);time_t now=time(NULL);
@@ -117,7 +126,7 @@ static ImVec2 rfx_bezier(ImVec2 a,ImVec2 b,ImVec2 c,float t){float u=1-t;return 
 // A soft round glow: rings growing fainter outwards.
 static void rfx_glow(ImDrawList* draw,ImVec2 at,float r,ImVec4 c,float a){for(int k=6;k>=1;k--)ImDrawList_AddCircleFilled(draw,at,r*k/6.f,rfx_u32(c,a*.12f),32);}
 static void rfx_flights_draw(ImDrawList* draw,float dt){
-  ImVec2 to=rfx_bag_center();double now=igGetTime();int keep=0;
+  ImVec2 to=rfx_target();bool tab=rfx_to_tab();double now=igGetTime();int keep=0;
   for(int i=0;i<rfx_flight_count;i++){
     rfx_flight* f=&rfx_flights[i];
     if(now<f->start){rfx_flights[keep++]=*f;continue;}
@@ -134,7 +143,8 @@ static void rfx_flights_draw(ImDrawList* draw,float dt){
     float side=40*scale;rfx_glow(draw,at,side,c,alpha*.9f);
     int first=draw->VtxBuffer.Size;
     ImVec2 corner={at.x-side*.5f,at.y-side*.5f};
-    if(gift_vip(f->item.kind)||f->item.medal<0)draw_vip_badge_on(draw,corner,side);
+    if(f->item.chest)chest_draw(draw,at,side*1.3f,f->item.chest/8,f->item.chest%8,0,.2f,1,(float)now);
+    else if(gift_vip(f->item.kind)||f->item.medal<0)draw_vip_badge_on(draw,corner,side);
     else if(f->item.kind)gift_item_picture_on(draw,corner,side,f->item.kind,NULL,false);
     else if(f->item.glyph){
       char glyph[5];emoji_utf8(f->item.glyph,glyph);float size=side*.65f;ImVec2 extent;
@@ -142,7 +152,8 @@ static void rfx_flights_draw(ImDrawList* draw,float dt){
       ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){at.x-extent.x*.5f,at.y-extent.y*.5f},f->item.color,glyph,NULL,0,NULL);
     }else achievement_medal_on(draw,corner,side,f->item.medal,false);
     rfx_fade(draw,first,alpha);
-    if(t>=1){rfx_bag.count++;rfx_bag.bounce=now;rfx_bag.last_land=fmax(rfx_bag.last_land,now);rfx_ring(to,40,c);for(int n=0;n<10;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,90,.38f,2.4f,c);continue;}
+    if(t>=1&&tab){rfx_ring(to,30,c);for(int n=0;n<10;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,90,.38f,2.4f,c);continue;}
+    if(t>=1){if(!rfx_bag.shown){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}rfx_bag.count++;rfx_bag.bounce=now;rfx_bag.last_land=fmax(rfx_bag.last_land,now);rfx_ring(to,40,c);for(int n=0;n<10;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,90,.38f,2.4f,c);continue;}
     rfx_flights[keep++]=*f;}
   rfx_flight_count=keep;
 }
@@ -150,6 +161,15 @@ static void rfx_rings_draw(ImDrawList* draw){
   double now=igGetTime();
   for(int i=0;i<8;i++){if(rfx_rings[i].r<=0)continue;float k=(float)((now-rfx_rings[i].start)/.38);if(k>=1){rfx_rings[i].r=0;continue;}
     ImDrawList_AddCircle(draw,rfx_rings[i].at,rfx_rings[i].r*(.3f+k),rfx_u32(rfx_rings[i].c,1-k),32,3*(1-k)+.5f);}
+}
+// The backpack's look, shared with the title screen's Inventory button: a dark blue tile, its outline lit on hover,
+// and the Inventory tab's own icon.
+static void rfx_bag_tile(ImDrawList* draw,ImVec2 center,float half,bool lit,float a){
+  float round=half*10/21;
+  ImDrawList_AddRectFilled(draw,(ImVec2){center.x-half,center.y-half},(ImVec2){center.x+half,center.y+half},rfx_u32((ImVec4){.075f,.16f,.29f,.94f},a),round,0);
+  ImDrawList_AddRect(draw,(ImVec2){center.x-half,center.y-half},(ImVec2){center.x+half,center.y+half},rfx_u32(lit?(ImVec4){.56f,.84f,1,1}:(ImVec4){.17f,.35f,.55f,1},a),round,0,1.5f);
+  char glyph[5];emoji_utf8(0xe95c,glyph);float size=half*24/21;ImVec2 text;ImFont_CalcTextSizeA(&text,igGetFont(),size,FLT_MAX,0,glyph,NULL,NULL);
+  ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){center.x-text.x*.5f,center.y-text.y*.5f},rfx_u32((ImVec4){.56f,.84f,1,1},a),glyph,NULL,0,NULL);
 }
 // The backpack: a window of its own so it can be hovered and clicked, above the other windows.
 static void rfx_bag_draw(float dt){
@@ -168,11 +188,7 @@ static void rfx_bag_draw(float dt){
     ImDrawList* draw=igGetForegroundDrawList_ViewportPtr(igGetMainViewport());float a=rfx_bag.alpha;
     float b=(float)((now-rfx_bag.bounce)/.26),scale=b>=0&&b<1?1+.22f*sinf(b*3.14159f):1;float half=21*scale;
     bool lit=rfx_bag.hovered||(b>=0&&b<1);
-    ImDrawList_AddRectFilled(draw,(ImVec2){center.x-half,center.y-half},(ImVec2){center.x+half,center.y+half},rfx_u32((ImVec4){.075f,.16f,.29f,.94f},a),10,0);
-    ImDrawList_AddRect(draw,(ImVec2){center.x-half,center.y-half},(ImVec2){center.x+half,center.y+half},rfx_u32(lit?(ImVec4){.56f,.84f,1,1}:(ImVec4){.17f,.35f,.55f,1},a),10,0,1.5f);
-    // The Inventory tab's own icon.
-    char glyph[5];emoji_utf8(0xe95c,glyph);float size=24*scale;ImVec2 text;ImFont_CalcTextSizeA(&text,igGetFont(),size,FLT_MAX,0,glyph,NULL,NULL);
-    ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){center.x-text.x*.5f,center.y-text.y*.5f},rfx_u32((ImVec4){.56f,.84f,1,1},a),glyph,NULL,0,NULL);
+    rfx_bag_tile(draw,center,half,lit,a);
     if(rfx_bag.count>0){char n[12];snprintf(n,sizeof(n),"%d",rfx_bag.count);float fs=igGetFontSize()*.75f;ImVec2 ts;ImFont_CalcTextSizeA(&ts,igGetFont(),fs,FLT_MAX,0,n,NULL,NULL);
       ImVec2 c={center.x+half-3,center.y-half+3};float r=fmaxf(ts.x*.5f+4,fs*.62f);
       ImDrawList_AddCircleFilled(draw,c,r,rfx_u32((ImVec4){.9f,.28f,.3f,1},a),20);ImDrawList_AddText_FontPtr(draw,igGetFont(),fs,(ImVec2){c.x-ts.x*.5f,c.y-ts.y*.5f},rfx_u32((ImVec4){1,1,1,1},a),n,NULL,0,NULL);}

@@ -2075,6 +2075,7 @@ void ui_title_screen(tenv* env) {
   usr->r->global.bg_opacity = 0;
   usr->r->global.bd_opacity = 0;
   usr->r->global.minimap_opacity = 0;
+  usr->r->global.map_center_color[3] = 0; // left over from a game it kept the empty scene (a full-screen pass) drawn
   usr->r->global.classic = 0;
 
   // The other layouts lay the menu out their own way.

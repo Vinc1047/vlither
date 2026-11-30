@@ -15,6 +15,8 @@ static const char* const ds_shapes[]={"Dot","Star","Spark","Ring","Heart","Squar
 static const char* const ds_emits[]={"Edge / ring","Whole area","Centre","Top edge","Bottom edge","Left and right","Orbit the edge"};
 static const char* const ds_anims[]={"None","Spin","Pulse","Float","Flicker","Sway","Orbit"};
 static const char* const ds_requirements[]={"Everyone","Verified","VIP","Permanent VIP"};
+// Who may wear it (backend clan_decorations.go Decoration.Target).
+static const char* const ds_targets[]={"Players and clans","Players only","Clans only"};
 static const char* const ds_fades[]={"None","Round (vignette)","To the top","To the bottom","To the left","To the right","All edges","Ring (hollow middle)"};
 typedef struct ds_preset{const char* name;dfx_particle p;}ds_preset;
 // The website's presets (decoration-studio.mjs particlePresets), the same numbers.
@@ -72,7 +74,7 @@ static bool ds_art_pick(const char* label,char hash[17]){
   if(igBeginCombo(DS(label),shown,0)){
     for(int i=0;i<dfx_cat.art_count;i++){igPushID_Int(i);ImVec2 at;igGetCursorScreenPos(&at);
       if(igSelectable_Bool("##art",!strcmp(dfx_cat.art[i].hash,hash),0,(ImVec2){0,28})){snprintf(hash,17,"%s",dfx_cat.art[i].hash);changed=true;}
-      dfx_picture* pic=dfx_art_get(dfx_cat.art[i].hash);if(pic)picture_atlas_draw(igGetWindowDrawList(),pic->pixels,pic->w,pic->h,(ImVec2){at.x+2,at.y+2},(ImVec2){at.x+26,at.y+26},0);
+      dfx_picture* pic=igIsItemVisible()?dfx_art_get(dfx_cat.art[i].hash):NULL;if(pic)picture_atlas_draw(igGetWindowDrawList(),pic->pixels,pic->w,pic->h,(ImVec2){at.x+2,at.y+2},(ImVec2){at.x+26,at.y+26},0);
       ImDrawList_AddText_Vec2(igGetWindowDrawList(),(ImVec2){at.x+34,at.y+6},igGetColorU32_Col(ImGuiCol_Text,1),dfx_cat.art[i].name,NULL);igPopID();}
     if(!dfx_cat.art_count)igTextDisabled("%s",DS("The art library is empty"));
     igEndCombo();}
@@ -98,8 +100,8 @@ static char* ds_design_json(const dfx_design* d){
 }
 static char* ds_item_json(const dfx_item* x,bool available){
   char* design=ds_design_used(&x->design)?ds_design_json(&x->design):NULL;
-  char* out=mg_mprintf("{\"id\":%d,\"name\":%m,\"description\":%m,\"category\":%d,\"template\":%d,\"currency\":%d,\"price\":%d,\"requirement\":%d,\"available\":%s,\"palette\":[%d,%d]%s%s}",
-    x->id,MG_ESC(x->name),MG_ESC(x->description),x->category,x->template_id,x->currency,x->price,x->requirement,available?"true":"false",x->palette[0],x->palette[1],design?",\"design\":":"",design?design:"");
+  char* out=mg_mprintf("{\"id\":%d,\"name\":%m,\"description\":%m,\"category\":%d,\"template\":%d,\"currency\":%d,\"price\":%d,\"requirement\":%d,\"target\":%d,\"available\":%s,\"palette\":[%d,%d]%s%s}",
+    x->id,MG_ESC(x->name),MG_ESC(x->description),x->category,x->template_id,x->currency,x->price,x->requirement,x->target,available?"true":"false",x->palette[0],x->palette[1],design?",\"design\":":"",design?design:"");
   free(design);return out;
 }
 static void ds_save_item(const dfx_item* x,bool available){char* json=ds_item_json(x,available);run((social_command){.action=(social_action)128,.value=90,.text=json});free(json);}
@@ -129,10 +131,11 @@ static void ds_items_tab(void){
     if(ds.filter_status==1&&!x->available)continue;if(ds.filter_status==2&&x->available)continue;if(ds.filter_status==3&&!x->has_design)continue;
     if(ds.search[0]&&!contains_case_insensitive(x->name,ds.search))continue;
     shown++;igPushID_Int(x->id);rewards_card_begin("ds_item");
-    ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){120,70});decoration_sample(igGetWindowDrawList(),at,(ImVec2){at.x+120,at.y+70},x->id,x->category,x->template_id,x->palette);
+    ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){120,70});if(igIsItemVisible())decoration_sample(igGetWindowDrawList(),at,(ImVec2){at.x+120,at.y+70},x->id,x->category,x->template_id,x->palette);
     igSameLine(0,10);igBeginGroup();igTextUnformatted(x->name,NULL);
     igTextDisabled("%s%s%s",decoration_category(x->category),x->has_design?" · ":"",x->has_design?DS("Custom"):"");
     if(x->price)igTextDisabled("%d %s%s%s",x->price,gift_item_name(x->currency),x->requirement?" · ":"",x->requirement?DS(ds_requirements[x->requirement]):"");else igTextDisabled("%s",DS("Free"));
+    if(x->target>0&&x->target<3)igTextColored((ImVec4){.55f,.8f,1,1},"%s",DS(ds_targets[x->target]));
     if(!x->available)igTextColored((ImVec4){1,.55f,.55f,1},"%s",DS("Unlisted"));
     for(int k=0;k<dfx_cat.pack_count;k++)for(int s=0;s<4;s++)if(dfx_cat.packs[k].items[s]==x->id)igTextDisabled("%s %s",DS("Pack:"),dfx_cat.packs[k].name);
     igEndGroup();
@@ -229,9 +232,10 @@ static void ds_editor_tab(void){
     {static const char* const fonts[]={"None (custom only)","Georgia","Courier New","Trebuchet MS","Segoe Script","Consolas","Palatino Italic","Verdana","Impact","Lucida Console","Cambria"};
      static const char* const plain[]={"None (custom only)","Template 1","Template 2","Template 3","Template 4","Template 5","Template 6","Template 7","Template 8","Template 9","Template 10"};
      c|=ds_combo("Template",&x->template_id,x->category==3?fonts:plain,11);}
-    {static const char* const money[]={"Quest points","Clan points"};int m=x->currency==5;if(ds_combo("Currency",&m,money,2)){x->currency=m?5:4;c=true;}}
+    {static const char* const money[]={"Scales","Clan points"};int m=x->currency==5;if(ds_combo("Currency",&m,money,2)){x->currency=m?5:4;c=true;}}
     if(igInputInt(DS("Price"),&x->price,5,50,0)){x->price=x->price<0?0:x->price>100000?100000:x->price;c=true;}
     c|=ds_combo("Account requirement",&x->requirement,ds_requirements,4);
+    c|=ds_combo("Who can wear it",&x->target,ds_targets,3);
     c|=igCheckbox(DS("Available in the shop"),&x->available);
     if(x->category!=3){c|=ds_color(DS("Template primary colour"),&x->palette[0],true);igSameLine(0,16);c|=ds_color(DS("Template accent colour"),&x->palette[1],true);}
   }
@@ -292,7 +296,7 @@ static void ds_packs_tab(void){
           if(igSelectable_Bool(label,p->items[s]==x->id,0,(ImVec2){0,0}))p->items[s]=x->id;}
         igEndCombo();}
       igPopID();}
-    {static const char* const money[]={"Quest points","Clan points"};int m=p->currency==5;if(ds_combo("Currency",&m,money,2))p->currency=m?5:4;}
+    {static const char* const money[]={"Scales","Clan points"};int m=p->currency==5;if(ds_combo("Currency",&m,money,2))p->currency=m?5:4;}
     if(igInputInt(DS("Price"),&p->price,5,50,0))p->price=p->price<0?0:p->price>100000?100000:p->price;
     ds_combo("Account requirement",&p->requirement,ds_requirements,4);igCheckbox(DS("Available in the shop"),&p->available);
     igPushTextWrapPos(0);igTextDisabled("%s",DS("Buying a pack gives one of each decoration in it; Equip pack puts them all on. Decorations can be unlisted and still sold in a pack."));igPopTextWrapPos();
@@ -305,7 +309,7 @@ static void ds_packs_tab(void){
   igSpacing();
   for(int i=0;i<dfx_cat.pack_count;i++){const dfx_pack* p=&dfx_cat.packs[i];igPushID_Int(p->id);rewards_card_begin("ds_pack");
     for(int s=0;s<4;s++){const dfx_item* x=p->items[s]?dfx_item_by_id(p->items[s]):NULL;ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){96,56});
-      if(x)decoration_sample(igGetWindowDrawList(),at,(ImVec2){at.x+96,at.y+56},x->id,x->category,x->template_id,x->palette);else ImDrawList_AddRectFilled(igGetWindowDrawList(),at,(ImVec2){at.x+96,at.y+56},0x20ffffff,6,0);igSameLine(0,6);}
+      if(igIsItemVisible()){if(x)decoration_sample(igGetWindowDrawList(),at,(ImVec2){at.x+96,at.y+56},x->id,x->category,x->template_id,x->palette);else ImDrawList_AddRectFilled(igGetWindowDrawList(),at,(ImVec2){at.x+96,at.y+56},0x20ffffff,6,0);}igSameLine(0,6);}
     igNewLine();igTextUnformatted(p->name,NULL);if(p->description[0])igTextDisabled("%s",p->description);
     igTextDisabled("%d %s%s%s",p->price,gift_item_name(p->currency),p->available?"":" · ",p->available?"":DS("Unlisted"));
     if(igButton(DS("Edit"),(ImVec2){0,0})){ds.pack=*p;ds.pack_open=true;}igSameLine(0,6);if(colored_action(DS("Delete"),false))ds.confirm_delete=p->id;
@@ -412,7 +416,7 @@ static void ds_art_tab(void){
   ImVec2 room;igGetContentRegionAvail(&room);int columns=(int)fmaxf(1,room.x/150);
   for(int i=0;i<dfx_cat.art_count;i++){const dfx_art* a=&dfx_cat.art[i];if(i%columns)igSameLine(0,8);igPushID_Int(i);igBeginGroup();
     ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){140,100});ImDrawList* draw=igGetWindowDrawList();ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+140,at.y+100},0xff2a2218,6,0);
-    dfx_picture* pic=dfx_art_get(a->hash);if(pic){float k=fminf(130.f/pic->w,90.f/pic->h),w=pic->w*k,h=pic->h*k;ImVec2 lo={at.x+(140-w)/2,at.y+(100-h)/2};picture_atlas_draw(draw,pic->pixels,pic->w,pic->h,lo,(ImVec2){lo.x+w,lo.y+h},0);}
+    dfx_picture* pic=igIsItemVisible()?dfx_art_get(a->hash):NULL;if(pic){float k=fminf(130.f/pic->w,90.f/pic->h),w=pic->w*k,h=pic->h*k;ImVec2 lo={at.x+(140-w)/2,at.y+(100-h)/2};picture_atlas_draw(draw,pic->pixels,pic->w,pic->h,lo,(ImVec2){lo.x+w,lo.y+h},0);}
     igPushTextWrapPos(igGetCursorPosX()+140);igTextUnformatted(a->name,NULL);igPopTextWrapPos();igTextDisabled("%dx%d",a->w,a->h);
     if(igSmallButton(DS("Edit a copy"))&&pic){unsigned char* px=malloc((size_t)pic->w*pic->h*4);if(px){for(int k=0;k<pic->w*pic->h;k++){uint32_t q=pic->pixels[k];px[k*4]=q&255;px[k*4+1]=q>>8&255;px[k*4+2]=q>>16&255;px[k*4+3]=q>>24;}ds_art_take(px,pic->w,pic->h,a->name);free(px);}}
     igSameLine(0,4);if(igSmallButton(DS("Delete")))snprintf(ds.confirm_art,sizeof(ds.confirm_art),"%s",a->hash);

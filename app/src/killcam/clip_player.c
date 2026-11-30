@@ -1946,6 +1946,8 @@ void clip_player_window(int owner) {
   igEndDisabled();
   if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText(account_verified ? "TEXT_PLAYER_SAVE_EDIT_HINT" : "TEXT_PLAYER_SAVE_EDIT_HINT_MARK"));
   // Convert: the clip as it is now, written in another format to a file outside the game.
+  // Windows' converters only: a phone has none.
+#ifndef __ANDROID__
   igSameLine(0, -1);
   igBeginDisabled(player.cut_from >= 0 || player.crop_dragging);
   if (icon_button("##convert", small, icon_convert, .3f, false)) {
@@ -1954,6 +1956,9 @@ void clip_player_window(int owner) {
     convert_start();
   }
   igEndDisabled();
+#else
+  (void)convert_start;
+#endif
   if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText(account_verified ? "TEXT_PLAYER_CONVERT_HINT" : "TEXT_PLAYER_CONVERT_HINT_MARK"));
   igEndDisabled();
 

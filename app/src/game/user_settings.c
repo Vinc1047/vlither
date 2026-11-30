@@ -133,6 +133,9 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->touch_boost = TOUCH_BOOST_LEFT;
   usr_settings->touch_zoom = TOUCH_ZOOM_PINCH;
   usr_settings->touch_opacity = 60;
+  usr_settings->touch_place_signature = TOUCH_PLACE_SIGNATURE;
+  for (int i = 0; i < TOUCH_PLACES; i++) usr_settings->touch_place[i][0] = usr_settings->touch_place[i][1] = -1;
+  usr_settings->touch_laser[0] = usr_settings->touch_laser[1] = true;
   usr_settings->game_actions_signature=0;
   user_settings_radar_default(usr_settings);
  usr_settings->singleplayer_signature=0x53504c31;usr_settings->singleplayer_bots=16;usr_settings->singleplayer_smartness=1;usr_settings->singleplayer_skip_setup=false;
@@ -304,6 +307,9 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[0].bg_scale = 599 / 4096.0f;
   usr_settings->modes[0].boost_strength = 1;
   usr_settings->modes[0].show_crosshair = false;
+#ifdef __ANDROID__
+  usr_settings->modes[0].show_crosshair = true; // no mouse pointer to aim with on a phone
+#endif
   usr_settings->modes[0].show_boost = true;
   usr_settings->modes[0].show_shadows = true;
   usr_settings->modes[0].show_background = true;
@@ -549,6 +555,16 @@ static void settings_repair(user_settings* usr_settings,size_t bytes_read) {
   if(usr_settings->touch_boost<0||usr_settings->touch_boost>=TOUCH_BOOSTS)usr_settings->touch_boost=TOUCH_BOOST_LEFT;
   if(usr_settings->touch_zoom<0||usr_settings->touch_zoom>=TOUCH_ZOOMS)usr_settings->touch_zoom=TOUCH_ZOOM_PINCH;
   if(usr_settings->touch_opacity<20||usr_settings->touch_opacity>100)usr_settings->touch_opacity=60;
+  // Moved controls and the phone's laser: none moved and the laser on in both modes by default. A phone shows the
+  // crosshair in Normal too then, since there is no mouse pointer to aim with.
+  if(bytes_read<offsetof(user_settings,touch_laser)+sizeof(usr_settings->touch_laser)||usr_settings->touch_place_signature!=TOUCH_PLACE_SIGNATURE){
+    for(int i=0;i<TOUCH_PLACES;i++)usr_settings->touch_place[i][0]=usr_settings->touch_place[i][1]=-1;
+    usr_settings->touch_laser[0]=usr_settings->touch_laser[1]=true;usr_settings->touch_place_signature=TOUCH_PLACE_SIGNATURE;
+#ifdef __ANDROID__
+    usr_settings->modes[0].show_crosshair=true;
+#endif
+  }
+  for(int i=0;i<TOUCH_PLACES;i++)for(int k=0;k<2;k++){float v=usr_settings->touch_place[i][k];if(!(v>=0&&v<=1))usr_settings->touch_place[i][0]=usr_settings->touch_place[i][1]=-1;}
 }
 // The same checks for settings that came from elsewhere (a shared config, settings_presets.c): a whole struct.
 void user_settings_repair(user_settings* usr_settings) { settings_repair(usr_settings, sizeof(user_settings)); }

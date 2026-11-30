@@ -235,8 +235,7 @@ static void handle_request_popup(const social_snapshot* d,const social_profile* 
 static const social_request* handle_request_own(const social_snapshot* d);
 static void claim_settings(const social_snapshot* d);
 static void identifiers_settings(const social_snapshot* d);
-static void clan_top_clans_section(const social_snapshot* d,const social_team* team);
-static void clan_tracked_players_section(const social_snapshot* d,const social_team* team);
+static void clan_stats_view(const social_snapshot* d,const social_team* team);
 static void clan_claim_settings(const social_snapshot* d,const social_team* team);
 static void unclaimed_link(const char* text,social_id reserved,const char* name,ImVec4 color);
 static void place_mark(int place,float row_height,bool hidden);
@@ -298,6 +297,7 @@ static bool events_open,events_focus;
 static const char* points_text(double points,char* out,size_t size){if(points==floor(points))snprintf(out,size,"%.0f",points);else snprintf(out,size,"%.1f",points);return out;}
 static const int quests[4][2]={{1,10},{5,50},{15,150},{30,300}};
 // Quests completed whose points are still to be claimed. Shown as a red bubble all the way to them: the settings cogwheels, the Rewards tab, its Points tab.
+static int top_up_claimable(const social_snapshot* d); // top_up_ui.inc: Top Up milestones reached and not claimed
 static int claimable_quests(const social_snapshot* d){int n=0;for(int q=0;q<4;q++)if(d->self_invites>=quests[q][0]&&!(d->self_quests&(1<<q)))n++;return n;}
 // A red bubble on the top right corner of the tab just submitted.
 static void tab_bubble(int count){ImVec2 tab_min,tab_max;igGetItemRectMin(&tab_min);igGetItemRectMax(&tab_max);toolbar_bubble((ImVec2){tab_max.x-2,tab_min.y+2},count);}
@@ -681,8 +681,13 @@ static bool gif_avatar_draw(const char* url,ImVec2 center,float radius);static c
 static void draw_avatar(const social_snapshot* d,const social_profile* p,ImVec2 center,float radius) {
   if(!p)return;ImDrawList* draw=igGetWindowDrawList();
   const social_team* clan=!strcmp(p->handle,"clan")?social_get_team(d,p->id):NULL;
-  if(clan&&clan->has_icon){draw_picture(clan->icon,64,64,(ImVec2){center.x-radius,center.y-radius},(ImVec2){radius*2,radius*2});return;}
-  dfx_sync(d->decoration_revision,false);dfx_avatar(draw,center,radius,p->decoration_ids[0],true);
+  dfx_sync(d->decoration_revision,false);
+  if(clan&&clan->has_icon){
+    dfx_avatar(draw,center,radius,p->decoration_ids[0],true);
+    draw_picture(clan->icon,64,64,(ImVec2){center.x-radius,center.y-radius},(ImVec2){radius*2,radius*2});
+    decoration_avatar(draw,center,radius,dfx_template(p->decoration_ids[0],p->decorations[0]),p->decoration_colors[0]);dfx_avatar(draw,center,radius,p->decoration_ids[0],false);
+    return;}
+  dfx_avatar(draw,center,radius,p->decoration_ids[0],true);
   // A VIP member's animated picture, once it is loaded; their still one until then.
   char gif_address[SOCIAL_TEXT];
   if(p->avatar_gif[0]&&gif_avatar_draw(gif_avatar_address(p,gif_address,sizeof(gif_address)),center,radius)){}
@@ -1660,7 +1665,9 @@ static void privacy_hint(const char* text);
 #include "chat_voice_ui.inc"
 #include "gifts_ui.inc"
 #include "decoration_studio_ui.inc"
+#include "clan_decorations_ui.inc"
 #include "reward_fx.inc"
+#include "store_ui.inc"
 #include "profile_accent.inc"
 // A message as a chat list shows it in one line: a GIF message as "Sent a GIF", not its address.
 static const char* fmt_plain(const char* text,char* out,size_t size);
@@ -2052,8 +2059,7 @@ static bool gift_pill(ImVec2 window,ImVec2 size,float y,bool down,int count){
   if(hovered){igSetMouseCursor(ImGuiMouseCursor_Hand);if(igIsMouseClicked_Bool(0,false))return true;}
   return false;}
 #include "share_cards_ui.inc"
-// A shared party (backend party_cards.go) as a card: whose it is, how many are in it (or Full / Party closed), whom the
-// host's Streamer Radar follows (a click opens the stream) and JOIN.
+// A shared party (backend party_cards.go) with its current server, host features and JOIN.
 static void party_chat_card(const social_snapshot* d,const social_message* m){
   const social_profile* host=social_get_profile(d,m->party_card.host);char title[160];snprintf(title,sizeof(title),LocalizeText("TEXT_PARTY_TITLE"),host?host->handle:"unknown-user");
   bool closed=!strcmp(m->party_card.state,"closed")||!m->party_card.host,full=!strcmp(m->party_card.state,"full");
@@ -2064,9 +2070,13 @@ static void party_chat_card(const social_snapshot* d,const social_message* m){
   igTextDisabled("%s",LocalizeText("TEXT_PARTY_CARD_KIND"));igTextUnformatted(title,NULL);
   char count[96];if(closed)snprintf(count,sizeof(count),"%s",LocalizeText("TEXT_PARTY_CARD_CLOSED"));else if(full)snprintf(count,sizeof(count),"%s",LocalizeText("TEXT_PARTY_CARD_FULL"));else snprintf(count,sizeof(count),LocalizeText("TEXT_PARTY_CARD_COUNT"),m->party_card.count,m->party_card.limit+1);
   igTextColored(closed||full?(ImVec4){1,.45f,.45f,1}:(ImVec4){.75f,.85f,.95f,1},"%s",count);
-  if(!closed&&m->party_card.following[0]){char line[128];snprintf(line,sizeof(line),LocalizeText("TEXT_PARTY_FOLLOWING"),m->party_card.following);ImVec2 size;igCalcTextSize(&size,line,NULL,false,-1);ImVec2 lo;igGetCursorScreenPos(&lo);
+  if(!closed&&m->party_card.server[0])igTextWrapped(LocalizeText("TEXT_PLAY_HOST_SERVER"),m->party_card.server);
+  if(!closed&&m->party_card.following[0]){
+    igTextWrapped("%s",LocalizeText("TEXT_PARTY_CARD_RADAR_ON"));
+    char line[128];snprintf(line,sizeof(line),LocalizeText("TEXT_PARTY_FOLLOWING"),m->party_card.following);ImVec2 size;igCalcTextSize(&size,line,NULL,false,-1);ImVec2 lo;igGetCursorScreenPos(&lo);
     if(igInvisibleButton("##card_following",(ImVec2){fmaxf(1,size.x),igGetTextLineHeight()},0))party_radar_open(m->party_card.platform,m->party_card.following);bool hot=igIsItemHovered(0);
     ImDrawList_AddText_Vec2(igGetWindowDrawList(),lo,hot?0xffffb0d8:0xffff8cb5,line,NULL);if(hot){igSetMouseCursor(ImGuiMouseCursor_Hand);igSetTooltip("%s",LocalizeText("TEXT_PARTY_FOLLOWING_TIP"));}}
+  if(!closed&&m->party_card.music_room)igTextWrapped("%s",LocalizeText("TEXT_PARTY_CARD_MUSIC_ON"));
   igDummy((ImVec2){0,2});
   const char* join=LocalizeLabel(inside?"TEXT_PARTY_CARD_INSIDE":"TEXT_PARTY_CARD_JOIN");
   igBeginDisabled(closed||full||inside||mine!=NULL);if(colored_action(join,true))run((social_command){.action=SOCIAL_JOIN_PARTY_CARD,.item_id=m->party_card.id});igEndDisabled();
@@ -2233,6 +2243,7 @@ static void draw_chat(social_channel channel, social_id target, char* input) {
     if(message->reply.id)reply_quote(d,channel,target,message,fmaxf(1,room.x-60));
     if(message->config_card.hash[0]){config_chat_card(message);}else if(message->skin_card.code[0]){skin_chat_card(message);}else
     if(message->party_card.id){party_chat_card(d,message);}else
+    if(message->chest_card.kind){chest_chat_card(d,message);}else
     if(layout_chat_card(message)){}else if(message->clip.key[0]){igTextUnformatted(LocalizeText("TEXT_CLIP_SHARED_MESSAGE"),NULL);ui_clip_chat_card(social_env,message->clip.key,message->clip.title,message->clip.victim,message->clip.score,message->clip.seconds);}else if(message->achievement)igTextUnformatted(LocalizeText("TEXT_SHARED_ACHIEVEMENT"),NULL);else if(message->tag_invite){igTextUnformatted(LocalizeText("TEXT_TAG_INVITE_MESSAGE"),NULL);tag_invite_card(d,message);}else if(message->gift){gift_message_line(d,message);gift_card(d,message);}else if(message->image.name[0])chat_image_message(message,fmaxf(1,room.x-60));else if(message->voice.name[0])chat_voice_message(message,fmaxf(1,room.x-60));else if(message->sticker)sticker_message(d,message);else{char gif[SOCIAL_TEXT];if(!message->system&&gif_message_address(message->text,gif,sizeof(gif)))gif_message(gif);else{draw_chat_text(d,message,fmaxf(1,room.x-60));if(!pending)translation_lines(d,message,fmaxf(1,room.x-60));}}
     if(!pending)reaction_chips(d,message,key,reply_allowed(channel)&&!mute&&!clan_suspended&&!blocked,fmaxf(1,room.x-60),react_send);
     if(message->achievement){const social_achievement* record=achievement_by_id(d,message->achievement);const social_achievement_definition* definition=record?achievement_definition(d,record->definition):NULL;if(definition){achievement_card_tone=stripe>=0;achievement_card_with_votes(d,record->user,definition,record,true);achievement_card_tone=0;}else igTextDisabled("%s",LocalizeText("TEXT_ACHIEVEMENT_UNAVAILABLE"));}
@@ -3016,7 +3027,7 @@ static int partner_discovery_count(const social_snapshot* d){return (partner_spe
 static int chat_effects_discovery_count(void){return !ui_settings_seen("TEXT_CHAT_EFFECTS")+!ui_settings_seen("TEXT_CHAT_CENSOR")+!ui_settings_seen("TEXT_REWARD_ANIMATIONS");}
 // Show my Global messages on Discord (the chat bridge), a later addition to the Privacy page.
 static int privacy_discovery_count(void){return !ui_settings_seen("TEXT_PRIVACY_DISCORD_BRIDGE");}
-static int profile_settings_badge(const social_snapshot* d){return claimable_quests(d)+partner_discovery_count(d)+rewards_discovery_count()+inventory_new_total(d)+chat_effects_discovery_count()+privacy_discovery_count();}
+static int profile_settings_badge(const social_snapshot* d){return claimable_quests(d)+top_up_claimable(d)+partner_discovery_count(d)+rewards_discovery_count()+inventory_new_total(d)+chat_effects_discovery_count()+privacy_discovery_count();}
 #include "accounts_ui.inc"
 static void profile_settings_button(user_settings* settings,ImVec2 origin,float width) {
   ImVec2 after;igGetCursorScreenPos(&after);float side=igGetFrameHeight();bool active=my_profile_settings;
@@ -3087,7 +3098,7 @@ static void profile_settings_navigation(const social_snapshot* d){
    igPushStyleColor_Vec4(ImGuiCol_Button,i==profile_settings_page?igGetStyle()->Colors[ImGuiCol_Button]:(ImVec4){0,0,0,0});if(igButton(label,(ImVec2){-1,36})){profile_settings_page=i;profile_settings_clicked=i;}igPopStyleColor(1);
    tour_target(profile_settings_group[i]);
 
-   if(i==6||i==7){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+4},i==6?claimable_quests(d)+rewards_discovery_count()+inventory_new_total(d):partner_discovery_count(d));}
+   if(i==6||i==7){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+4},i==6?claimable_quests(d)+top_up_claimable(d)+rewards_discovery_count()+inventory_new_total(d):partner_discovery_count(d));}
    if(i==2||i==3){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+4},i==2?chat_effects_discovery_count():privacy_discovery_count());}
    // Appearance's owned decorations came after the page: the way to them.
    if(i==4&&appearance_decorations_new()){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-4,lo.y+4},1);}igPopID();
@@ -3137,19 +3148,18 @@ static void rewards_center_tabs(const social_snapshot* d){
             // Daily, weekly and milestone quests (gifts_ui.inc).
             if(rewards_tab(0xe9b8,"TEXT_REWARDS_QUESTS",REWARDS_TAB_QUESTS,quests_tab_new_key())){rewards_quests_tab(d);igEndTabItem();}
             // The store: VIP for 7 days, 30 days or for good, bought into the inventory.
-            bool store_tab=rewards_tab(0xe93a,"TEXT_REWARDS_LIST",REWARDS_TAB_STORE,!ui_settings_seen("REWARDS_STORE_VIP_TIMED")?"REWARDS_STORE_VIP_TIMED":"TAG_SLOTS");
-            if(d->decoration_count&&ui_settings_seen("REWARDS_STORE_VIP_TIMED")&&ui_settings_seen("TAG_SLOTS")&&!ui_settings_seen("PROFILE_DECORATION"))tab_bubble(1);
-            if(store_tab){
-              rewards_balance(d);igSpacing();
-              rewards_store_vip(d);
-              rewards_store_tag_slot(d);
-              rewards_store_decorations(d);
-              igEndTabItem();
-            }
-            if(rewards_tab(0xe95c,"TEXT_REWARDS_INVENTORY",REWARDS_TAB_INVENTORY,"REWARDS_INVENTORY_TAB")){rewards_inventory_tab(d);igEndTabItem();}
+            // Its sections in a sidebar (store_ui.inc). The tab's bubble leads to the first later addition not seen yet.
+            bool store_tab=rewards_tab(0xe93a,"TEXT_REWARDS_LIST",REWARDS_TAB_STORE,!ui_settings_seen("REWARDS_STORE_VIP_TIMED")?"REWARDS_STORE_VIP_TIMED":!ui_settings_seen("TAG_SLOTS")?"TAG_SLOTS":"STORE_CHESTS");
+            if(d->decoration_count&&ui_settings_seen("REWARDS_STORE_VIP_TIMED")&&ui_settings_seen("TAG_SLOTS")&&ui_settings_seen("STORE_CHESTS")&&!ui_settings_seen("PROFILE_DECORATION"))tab_bubble(1);
+            if(store_tab){chest_notice_check();rewards_store_tab(d);igEndTabItem();}
+            // Top Up (top_up_ui.inc): milestones for Scales spent in the store, with a count of those ready to claim.
+            if(d->wallet.top_up.known){bool top_up_tab=rewards_tab(0xe9a5,"TEXT_REWARDS_TOP_UP",REWARDS_TAB_TOP_UP,"REWARDS_TOP_UP_TAB");if(ui_settings_seen("REWARDS_TOP_UP_TAB"))tab_bubble(top_up_claimable(d));
+              if(top_up_tab){rewards_top_up_tab(d);igEndTabItem();}}
+            if(rewards_tab(0xe95c,"TEXT_REWARDS_INVENTORY",REWARDS_TAB_INVENTORY,!ui_settings_seen("REWARDS_INVENTORY_TAB")?"REWARDS_INVENTORY_TAB":store_chests_held(d,0)&&!ui_settings_seen("INVENTORY_CHESTS")?"INVENTORY_CHESTS":"INVENTORY_RECYCLE")){chest_notice_check();rewards_inventory_tab(d);igEndTabItem();}
             if(rewards_tab(0xe919,"TEXT_REWARDS_VIP",REWARDS_TAB_VIP,"REWARDS_VIP_TAB")){rewards_vip_tab(d);igEndTabItem();}
             igEndTabBar();
           }
+          chest_share_popup(d);chest_notice_popup();top_up_claim_popup(d);
 }
 static void draw_clan_activation_popup(void){
     if(activate_clan_confirmation){igOpenPopup_Str("##activate_clan_confirmation",0);activate_clan_confirmation=false;activate_clan_confirm_open=true;}
@@ -4074,7 +4084,10 @@ static int team_members(const social_snapshot* d,social_id id) {
 static social_profile clan_icon(const social_team* team) {
   social_profile icon={.id=team->id,.hidden_fields=SOCIAL_HIDE_ALL,.avatar_color={.3f,.4f,.65f}};
   icon.has_avatar=team->has_icon;if(team->has_icon)memcpy(icon.avatar,team->icon,sizeof(icon.avatar));
-  snprintf(icon.name,sizeof(icon.name),"%s",team->name);snprintf(icon.handle,sizeof(icon.handle),"clan");return icon;
+  snprintf(icon.name,sizeof(icon.name),"%s",team->name);snprintf(icon.handle,sizeof(icon.handle),"clan");
+  // What the clan wears (backend clan_decorations.go), so its picture shows its avatar effect like a player's.
+  memcpy(icon.decorations,team->decorations,sizeof(icon.decorations));memcpy(icon.decoration_colors,team->decoration_colors,sizeof(icon.decoration_colors));memcpy(icon.decoration_ids,team->decoration_ids,sizeof(icon.decoration_ids));
+  return icon;
 }
 static int team_sort=1;static bool team_sort_descending=true;
 static bool team_before(const social_snapshot* d,const social_team* a,const social_team* b) {
@@ -4657,8 +4670,14 @@ static void clan_header(const social_team* team) {
   // The link to the clan on the website, in the top right corner (over the banner, if any).
   corner_link_button("clan",(unsigned)team->id,(ImVec2){pos.x-5,pos.y+5},room.x);
   if(me&&strcmp(igGetCurrentWindow()->RootWindow->Name,LocalizeLabel("TEXT_TEAM_DASHBOARD_F51E1464"))){ImVec2 after;igGetCursorScreenPos(&after);float button=igGetFrameHeight();igSetCursorScreenPos((ImVec2){pos.x+room.x-button*2-11,pos.y+5});int pending=pending_applications(d,team->id)+clan_active_events(d,team->id);if(gear_button(button)){team_id=team->id;raise_window(&dashboard_open);applications_focus=pending>0;clan_manage_focus=true;}if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_MANAGE_CLAN_E4738231"));if(pending){ImVec2 end,start;igGetItemRectMax(&end);igGetItemRectMin(&start);message_badge((ImVec2){end.x-8,start.y+2},pending);}igSetCursorScreenPos(after);}
-  if(team->has_icon){igGetCursorScreenPos(&pos);float left=(room.x-64)/2;if(left<0)left=0;pos.x+=left;draw_picture(team->icon,64,64,pos,(ImVec2){64,64});igDummy((ImVec2){room.x,64});}
-  char title[100];snprintf(title,sizeof(title),"[%s] %s",team->tag[0]?team->tag:team->name,team->name);ImVec2 size;igCalcTextSize(&size,title,NULL,false,-1);float pill=clan_level_pill_width(team);igSetCursorPosX(igGetCursorPosX()+(room.x-size.x-(pill>0?pill+8:0))*.5f);igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){.85f,.8f,1,1});if(igSelectable_Bool(title,false,0,size)){team_id=team->id;raise_window(&dashboard_open);}igPopStyleColor(1);if(pill>0){igSameLine(0,8);clan_level_pill(team->level);}igSeparator();
+  // The clan's decorations (clan_decorations_ui.inc): its page effect behind the picture and name, the avatar effect
+  // around the picture and its name font.
+  ImDrawList* draw=igGetWindowDrawList();ImVec2 deco_lo;igGetCursorScreenPos(&deco_lo);
+  ImFont* name_font=clan_deco_font(team);float deco_h=(team->has_icon?64+igGetStyle()->ItemSpacing.y:0)+igGetTextLineHeight()+4;ImVec2 deco_hi={deco_lo.x+room.x,deco_lo.y+deco_h};
+  clan_deco_backdrop(draw,deco_lo,deco_hi,team,true);
+  if(team->has_icon){igGetCursorScreenPos(&pos);float left=(room.x-64)/2;if(left<0)left=0;pos.x+=left;ImVec2 middle={pos.x+32,pos.y+32};clan_deco_ring(draw,middle,34,team,true);draw_picture(team->icon,64,64,pos,(ImVec2){64,64});clan_deco_ring(draw,middle,34,team,false);igDummy((ImVec2){room.x,64});}
+  char title[100];snprintf(title,sizeof(title),"[%s] %s",team->tag[0]?team->tag:team->name,team->name);if(name_font)igPushFont(name_font,igGetFontSize());ImVec2 size;igCalcTextSize(&size,title,NULL,false,-1);float pill=clan_level_pill_width(team);igSetCursorPosX(igGetCursorPosX()+(room.x-size.x-(pill>0?pill+8:0))*.5f);igPushStyleColor_U32(ImGuiCol_Text,dfx_name_color(team->decoration_ids[2],0xffffccd9));if(igSelectable_Bool(title,false,0,size)){team_id=team->id;raise_window(&dashboard_open);}igPopStyleColor(1);if(name_font)igPopFont();if(pill>0){igSameLine(0,8);clan_level_pill(team->level);}
+  clan_deco_backdrop(draw,deco_lo,deco_hi,team,false);igSeparator();
 }
 static void draw_teams(void) {
  if(!teams_open)return;const social_snapshot* d=social_service_get(&service);igSetNextWindowSize((ImVec2){660,520},ImGuiCond_FirstUseEver);
@@ -4950,6 +4969,7 @@ static void clan_member_cards(const social_snapshot* d,social_id clan){
       if(!shown){igSeparatorText(LocalizeText(headings[group]));shown=true;}
       igPushID_Int((int)p->id);member_card(d,member,competition);igPopID();
     }
+    if(group==0&&competition)clan_claimable_cards(d,clan);
   }
 }
 static void draw_clan_playing(const social_snapshot* d,social_id clan){
@@ -5847,6 +5867,7 @@ static void draw_clan_store(const social_snapshot* d,const social_team* team,con
     else if(team->purchases[k].item==2)snprintf(what,sizeof(what),LocalizeText("TEXT_CLAN_PURCHASE_SKIN_SLOT"),team->purchases[k].cost);
     else if(team->purchases[k].item==3)snprintf(what,sizeof(what),LocalizeText("TEXT_CLAN_PURCHASE_PAUSE"),team->purchases[k].cost);
     else if(team->purchases[k].item==4)snprintf(what,sizeof(what),LocalizeText("TEXT_CLAN_PURCHASE_EMOJI_SLOT"),team->purchases[k].cost);
+    else if(team->purchases[k].item==5){const social_decoration* x=decoration_find(d,team->purchases[k].amount);snprintf(what,sizeof(what),"%s: %s (%d)",LocalizeText("TEXT_CLAN_DECORATIONS"),x?x->name:"?",team->purchases[k].cost);}
     else snprintf(what,sizeof(what),LocalizeText("TEXT_CLAN_PURCHASE_OTHER"),team->purchases[k].cost);
     date_text((time_t)team->purchases[k].at,stamp,sizeof(stamp));
     igPushID_Int(k);igGetCursorScreenPos(&at);igGetContentRegionAvail(&avail);
@@ -5987,7 +6008,7 @@ static void draw_clan_discord_bridge(const social_snapshot* d,const social_team*
   }
 }
 // CLAN_SETTINGS is Manage -> Settings -> General; Privacy and Appearance came after the rest, and Mail.
-enum {CLAN_MEMBERS,CLAN_STATS,CLAN_EVENTS,CLAN_STORE,CLAN_DONORS,CLAN_SETTINGS,CLAN_OWNERSHIP,CLAN_INVITES,CLAN_MANAGE_MEMBERS,CLAN_APPLICATIONS,CLAN_MAIL,CLAN_PRIVACY,CLAN_APPEARANCE,CLAN_GAMEPLAY_TEAM,CLAN_EMOJIS,CLAN_LEVEL,CLAN_DISCORD_BRIDGE,CLAN_SECTIONS};
+enum {CLAN_MEMBERS,CLAN_STATS,CLAN_EVENTS,CLAN_STORE,CLAN_DONORS,CLAN_SETTINGS,CLAN_OWNERSHIP,CLAN_INVITES,CLAN_MANAGE_MEMBERS,CLAN_APPLICATIONS,CLAN_MAIL,CLAN_PRIVACY,CLAN_APPEARANCE,CLAN_GAMEPLAY_TEAM,CLAN_EMOJIS,CLAN_LEVEL,CLAN_DISCORD_BRIDGE,CLAN_DECORATIONS,CLAN_SECTIONS};
 static int clan_section=CLAN_MEMBERS;
 // The tree lines in front of an indented entry: for each level above it a "│" where that level goes on, and its own
 // "├" (or "└" when it is the last at its level). tree: bit 0 last at its level, bit 1 its parent (Settings) is last.
@@ -6042,7 +6063,7 @@ static float clan_nav(const social_snapshot* d,const social_team* team,const soc
   if(clan_store_focus){clan_section=CLAN_STORE;clan_store_focus=false;}
   if(applications_focus){clan_manage_open=true;clan_section=manager?CLAN_APPLICATIONS:CLAN_SETTINGS;applications_focus=false;clan_manage_focus=false;}
   if(clan_manage_focus){clan_manage_open=true;clan_section=CLAN_SETTINGS;clan_manage_focus=false;clan_settings_open=true;}
-  bool open[CLAN_SECTIONS]={!suspended,!suspended&&!team->pending_review,true,!suspended,!suspended,true,manager&&me->role==SOCIAL_CREATOR,manager,manager,manager,!suspended,manager,manager,!suspended,!suspended,!team->pending_review,manager};
+  bool open[CLAN_SECTIONS]={!suspended,!suspended&&!team->pending_review,true,!suspended,!suspended,true,manager&&me->role==SOCIAL_CREATOR,manager,manager,manager,!suspended,manager,manager,!suspended,!suspended,!team->pending_review,manager,!suspended};
   if(!open[clan_section])clan_section=suspended?CLAN_EVENTS:CLAN_MEMBERS;
   float width=igGetFontSize()*clan_nav_em;
   igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,6);
@@ -6053,9 +6074,16 @@ static float clan_nav(const social_snapshot* d,const social_team* team,const soc
       ImVec2 lo,hi;
       igGetItemRectMin(&lo);igGetItemRectMax(&hi);
       ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"CLAN_MEMBER_CARD");
+    }else if(!team->pending_review&&clan_claimables.team==team->id&&clan_claimables.count&&!ui_settings_seen("CLAN_CLAIMABLE_MEMBERS")){
+      // The claimable accounts on Members, added later: this leads there until one's card is opened.
+      ImVec2 lo,hi;
+      igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+      ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"CLAN_CLAIMABLE_MEMBERS");
     }
   }
-  if(open[CLAN_STATS])clan_nav_item(CLAN_STATS,0xe99e,"TEXT_CLAN_STATS_TAB",0,0,0);
+  // The 50k+/100k+/300k+ tier lists came later: their bubble shows here until one is opened.
+  if(open[CLAN_STATS]){clan_nav_item(CLAN_STATS,0xe99e,"TEXT_CLAN_STATS_TAB",0,0,0);
+    if(!ui_settings_seen("CLAN_STATS_TIER_LIST")){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"CLAN_STATS_TIER_LIST");}}
   // Level (clan_level_ui.inc): new with its New bubble, which choosing it (the section is then shown) takes away.
   if(open[CLAN_LEVEL]){clan_nav_item(CLAN_LEVEL,0xe9d9,"TEXT_CLAN_LEVEL_TAB",0,0,0);ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);
     // The 7-day XP graph (clicking the XP bar), added later: its own bubble here leads to it until the bar is clicked.
@@ -6063,6 +6091,9 @@ static float clan_nav(const social_snapshot* d,const social_team* team,const soc
     else if(!ui_settings_seen("CLAN_XP_GRAPH"))ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"CLAN_XP_GRAPH");}
   clan_nav_item(CLAN_EVENTS,0xe953,"TEXT_EVENT_TAB",clan_active_events(d,team->id),0,0);
   if(open[CLAN_STORE])clan_nav_item(CLAN_STORE,0xe93a,"TEXT_CLAN_STORE",0,0,0);
+  // Decorations (clan_decorations_ui.inc): new with its New bubble, seen once the section is shown.
+  if(open[CLAN_DECORATIONS]){clan_nav_item(CLAN_DECORATIONS,0xe90c,"TEXT_CLAN_DECORATIONS",0,0,0);ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+    if(clan_section!=CLAN_DECORATIONS&&!ui_settings_seen(CLAN_DECORATIONS_KEY))ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,CLAN_DECORATIONS_KEY);}
   if(open[CLAN_DONORS])clan_nav_item(CLAN_DONORS,0xe99f,"TEXT_CLAN_TOP_DONORS",0,0,0);
   // Mail: rewards to claim (a bubble with how many the player may claim) and what the clan was told.
   if(open[CLAN_MAIL]){int claimable=0;for(size_t i=0;i<d->clan_mail_count;i++)if(d->clan_mails[i].team_id==team->id&&d->clan_mails[i].can_claim)claimable++;clan_nav_item(CLAN_MAIL,0xe945,"TEXT_CLAN_MAIL",claimable,0,0);}
@@ -6114,11 +6145,8 @@ static float clan_nav(const social_snapshot* d,const social_team* team,const soc
 // settings_visible: set when a settings section holding the clan draft is shown.
 static void clan_section_body(const social_snapshot* d,const social_team* team,const social_membership* me,bool* settings_visible){
         if(clan_section==CLAN_MEMBERS)clan_member_cards(d,team->id);
-        // Stats: this month's Top Clans numbers, the MVP and the tracked players, who include the members.
-        if (clan_section==CLAN_STATS) {
-            clan_top_clans_section(d,team);
-            clan_tracked_players_section(d,team);
-        }
+        // Stats: the Top Clans numbers of the period, Insight and the tracked players, who include the members.
+        if (clan_section==CLAN_STATS) clan_stats_view(d,team);
         if(clan_section==CLAN_MAIL)draw_clan_mail(d,team);
         if(clan_section==CLAN_EMOJIS)draw_clan_emojis(d,team,me);
         if(clan_section==CLAN_LEVEL)draw_clan_level(team);
@@ -6237,11 +6265,13 @@ static void clan_section_body(const social_snapshot* d,const social_team* team,c
         // The clan's events: those running and planned, and the history.
         if(clan_section==CLAN_EVENTS)draw_clan_events(d,team,me);
         if(clan_section==CLAN_STORE)draw_clan_store(d,team,me);
+        if(clan_section==CLAN_DECORATIONS)draw_clan_decorations(d,team,me);
         if(clan_section==CLAN_DONORS)draw_clan_donors(d,team);
         // Some sections end by moving the cursor back under a card; ImGui wants an item after that before the end.
         igDummy((ImVec2){0,0});
 }
 #include "clan_fullscreen.inc"
+#include "clan_info_modern.inc"
 #include "rewards_center.inc"
 #include "vip_bonuses.inc"
 static void draw_dashboard(void) {
@@ -6249,9 +6279,9 @@ static void draw_dashboard(void) {
   if (!dashboard_open) {clan_draft.valid=false;clan_skin_team=0;clan_fullscreen_choose(false,0);return;}
   const social_snapshot* d=social_service_get(&service); const social_team* team=social_get_team(d,team_id);
   const social_membership* me=social_get_membership(d,team_id,d->self_id);
-  // The full-screen page for members (clan_fullscreen.inc): opens by default outside an active game, switched on either page.
+  // The full-screen page (clan_fullscreen.inc), members' and visitors': opens by default, switched on either page.
   clan_fullscreen_choose(true,team_id);
-  if(clan_fullscreen_view&&team&&me){draw_clan_fullscreen(d,team,me,&settings_visible);if(!settings_visible||!dashboard_open)clan_draft.valid=false;return;}
+  if(clan_fullscreen_view&&team){draw_clan_fullscreen(d,team,me,&settings_visible);if(!settings_visible||!dashboard_open)clan_draft.valid=false;return;}
   // As tall as the social window and level with it, each time it is opened; its width is kept.
   {ImGuiViewport* viewport=igGetMainViewport();ImGuiWindow* social=social_open?igFindWindowByName(LocalizeLabel("TEXT_SOCIAL_F1B7505A")):NULL,*existing=igFindWindowByName(LocalizeLabel("TEXT_TEAM_DASHBOARD_F51E1464"));
     igSetNextWindowSize((ImVec2){existing?existing->Size.x:850,social?social->Size.y:fmaxf(240,viewport->Size.y-80)},ImGuiCond_Appearing);}
@@ -6265,12 +6295,13 @@ static void draw_dashboard(void) {
   if (dashboard_visible) {
     if (!team) igTextDisabled("%s",LocalizeText("TEXT_TEAM_ACCESS_UNAVAILABLE_71210091"));
     else if(!me){
+      {ImVec2 room;igGetContentRegionAvail(&room);float w=clan_fullscreen_toggle_width();igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-w)*.5f));clan_fullscreen_toggle();}
       clan_header(team);draw_clan_playing(d,team->id);social_id owner=team->owner;for(size_t i=0;!owner&&i<d->membership_count;i++)if(d->memberships[i].team_id==team->id&&d->memberships[i].role==SOCIAL_CREATOR)owner=d->memberships[i].user_id;
       centered_heading(LocalizeText("TEXT_CLAN_OWNER_67821461"),(ImVec4){.65f,.7f,.75f,1});ImVec2 room,size;igGetContentRegionAvail(&room);igCalcTextSize(&size,name_of(d,owner),NULL,false,-1);igSetCursorPosX(igGetCursorPosX()+(room.x-size.x)*.5f);user_link(d,owner,name_of(d,owner));
       char count[64];snprintf(count,sizeof(count),LocalizeText("TEXT_MEMBERS_DEA6239C"),team_members(d,team->id));centered_heading(count,(ImVec4){.65f,.7f,.75f,1});
       ui_social_begin_child("clan_preview_members",(ImVec2){0,-40},0,0);
       // Members and Top Clans on tabs of their own: the tracked players list the members too.
-      if(igBeginTabBar("preview_clan_tabs",0)){if(!team->hide_members&&icon_tab(0xe972,"TEXT_MEMBERS_1044A4C0",0)){clan_member_cards(d,team->id);igEndTabItem();}if(!team->pending_review&&icon_tab(0xe99e,"TEXT_CLAN_STATS_TAB",0)){clan_top_clans_section(d,team);clan_tracked_players_section(d,team);igEndTabItem();}if(igBeginTabItem(LocalizeLabel("TEXT_EVENT_TAB"),NULL,0)){draw_clan_events(d,team,NULL);igEndTabItem();}igEndTabBar();}
+      if(igBeginTabBar("preview_clan_tabs",0)){if(!team->hide_members&&icon_tab(0xe972,"TEXT_MEMBERS_1044A4C0",0)){clan_member_cards(d,team->id);igEndTabItem();}if(!team->pending_review&&icon_tab(0xe99e,"TEXT_CLAN_STATS_TAB",0)){clan_stats_view(d,team);igEndTabItem();}if(igBeginTabItem(LocalizeLabel("TEXT_EVENT_TAB"),NULL,0)){draw_clan_events(d,team,NULL);igEndTabItem();}igEndTabBar();}
       igEndChild();igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-action_width(application_sent(d,team->id)?LocalizeText("TEXT_APPLICATION_SENT_96481B77"):LocalizeText("TEXT_APPLY_31E392D1")))*.5f));clan_apply_button(d,team);
     }
     else {
@@ -7215,7 +7246,7 @@ void ui_social_render_toasts(void) {
   if(font)igPopFont();
 }
 static void render_toasts_body(void) {
-  watch_clan_events();confetti_draw();reward_fx_draw();
+  watch_clan_events();confetti_draw();reward_fx_draw();chest_fx_draw();
   draw_clan_signals();chat_voice_frame();
   draw_play_requests();
   draw_waiting_party();
@@ -7713,7 +7744,7 @@ void ui_social_poll(tenv* env) {
   bool dying=playing&&!live_snake&&last_live_snake;
   bool new_snake=playing&&live_snake&&last_live_snake!=live_snake;if(!playing)last_live_snake=0;else if(live_snake)last_live_snake=live_snake;
   static uint64_t seen_feedback;
-  if(service.feedback_revision!=seen_feedback){seen_feedback=service.feedback_revision;reward_fx_feedback();if(service.feedback_error||!service.feedback_quiet)show_toast(service.feedback,service.feedback_error);}
+  if(service.feedback_revision!=seen_feedback){seen_feedback=service.feedback_revision;reward_fx_feedback();chest_feedback();if(service.feedback_error||!service.feedback_quiet)show_toast(service.feedback,service.feedback_error);}
   static bool last_bot_mode,last_ai;bool bot_mode=playing&&settings->hotkeys[HOTKEY_BOT].active,ai=playing&&ai_control_steering();
   bool changed=playing!=was_playing||bot_mode!=last_bot_mode||ai!=last_ai||new_snake;last_bot_mode=bot_mode;last_ai=ai;
   if(playing && (!was_playing||new_snake))session_started=env->usr->gdata.result_started?env->usr->gdata.result_started:time(NULL);
@@ -8523,6 +8554,12 @@ static void draw_stream_detail(const social_snapshot* d) {
   // The stream itself, 16:9 across the card: the official player in a web view over this place (stream_player.c),
   // or what keeps it from playing. It steps aside while something opens over the card (its menu, its picture),
   // which it would hide, being a window of its own above the game's.
+#ifdef __ANDROID__
+  // A phone has no WebView2: the stream opens in the Twitch or YouTube app (or the browser) instead.
+  if(st->url[0]){char watch[160];snprintf(watch,sizeof(watch),"\xE2\x96\xB6 %s###watch_stream",LocalizeText("TEXT_STREAM_OPEN_APP"));
+    if(igButton(watch,(ImVec2){width,igGetFrameHeight()*1.6f}))open_stream_url(st->url);igSpacing();}
+  if(0)
+#endif
   {char page[256];if(stream_player_page(st->platform,st->url,page,sizeof(page))){
     ImVec2 at;igGetCursorScreenPos(&at);ImVec2 end={at.x+width,at.y+width*9/16};igDummy((ImVec2){width,end.y-at.y});
     ImDrawList* draw=igGetWindowDrawList();ImDrawList_AddRectFilled(draw,at,end,0xff000000,8,0);ImDrawList_AddRect(draw,at,end,igGetColorU32_Col(ImGuiCol_Border,1),8,0,1);
@@ -9057,14 +9094,15 @@ void ui_social_entry(tenv* env) {
 #endif
       igSameLine(0,10);discord_join_button(d);
       if(d->self_partner){igSameLine(0,10);partner_entry_button(env,d);}
-      // New items waiting in the inventory (user, 2026-11-28): the Inventory, with its backpack icon and the count,
-      // one click from the menu while any is unseen. It goes away once they are seen.
+      // The inventory, one click from the menu (user, 2026-11-29): always there as the backpack icon alone, with
+      // the count of new items while any is unseen.
       {int fresh=d->available&&me?inventory_new_total(d):0;
-       if(fresh>0){igSameLine(0,10);char glyph[5],label[96];emoji_utf8(0xe95c,glyph);snprintf(label,sizeof(label),"%s  %s###inventory_shortcut",glyph,LocalizeText("TEXT_REWARDS_INVENTORY"));
-         float side=fmaxf(36,igGetFrameHeight());igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,(ImVec2){10,(side-igGetFontSize())*.5f});
-         bool clicked=igButton(label,(ImVec2){0,side});igPopStyleVar(1);ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);toolbar_bubble((ImVec2){hi.x-2,lo.y+2},fresh);
-         if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_REWARD_FX_BAG_TIP"));
-         if(clicked){social_open=true;social_reset_geometry=true;rewards_open(REWARDS_TAB_INVENTORY);}}}
+       igSameLine(0,10);float side=fmaxf(36,igGetFrameHeight());
+       // Drawn like the backpack in the bottom-right corner (reward_fx.inc).
+       bool clicked=igInvisibleButton("##inventory_shortcut",(ImVec2){side,side},0),hover=igIsItemHovered(0);ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+       rfx_bag_tile(igGetWindowDrawList(),(ImVec2){(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f},side*.5f-1,hover||igIsItemActive(),1);if(fresh>0)toolbar_bubble((ImVec2){hi.x-2,lo.y+2},fresh);
+       if(hover){igSetMouseCursor(ImGuiMouseCursor_Hand);igSetTooltip("%s",LocalizeText("TEXT_REWARD_FX_BAG_TIP"));}
+       if(clicked){social_open=true;social_reset_geometry=true;rewards_open(REWARDS_TAB_INVENTORY);}}
       if(live_shortcut){
         igSameLine(0,10);float side=fmaxf(36,igGetFrameHeight());
         igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){0,0,0,0});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){0,0,0,0});igPushStyleColor_Vec4(ImGuiCol_ButtonActive,(ImVec4){0,0,0,0});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){0,0,0,0});
@@ -9095,7 +9133,7 @@ void ui_social_entry(tenv* env) {
     if(social_open){
     igPushStyleColor_Vec4(ImGuiCol_Button,entry_theme.Colors[ImGuiCol_Button]);igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,entry_theme.Colors[ImGuiCol_ButtonHovered]);igPushStyleColor_Vec4(ImGuiCol_ButtonActive,entry_theme.Colors[ImGuiCol_ButtonActive]);igPushStyleColor_Vec4(ImGuiCol_Text,entry_theme.Colors[ImGuiCol_Text]);igPushStyleVar_Float(ImGuiStyleVar_FrameRounding,entry_theme.FrameRounding);igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,entry_theme.FramePadding);
     if(!live_shortcut){
-    igSameLine(0,10);{char label[128];int live=(int)d->stream_count;snprintf(label,sizeof(label),"\xF0\x9F\x94\xB4 %s%s###streamers",LocalizeText("TEXT_STREAMERS"),live?"       ":"");if(igButton(label,(ImVec2){0,0})){toggle_social_panel(&streams_open,LocalizeLabel("TEXT_STREAMERS"));if(streams_open&&ui_social_is_developer())ui_settings_mark_seen("TEXT_STREAMERS");}if(live){ImVec2 end,start;igGetItemRectMax(&end);igGetItemRectMin(&start);message_badge((ImVec2){end.x-24,start.y-1},live);if(igIsItemHovered(0))igSetTooltip(LocalizeText("TEXT_STREAMS_LIVE"),live);}if(ui_social_is_developer()&&(!ui_settings_seen("TEXT_STREAMER_RADAR")||!ui_settings_seen("STREAMER_RADAR_CHANGE"))){igSameLine(0,6);ImVec2 at;igGetCursorScreenPos(&at);float w=ui_settings_new_bubble_for(at.x,at.y,igGetFrameHeight(),"TEXT_STREAMERS");igDummy((ImVec2){w,igGetFrameHeight()});}}
+    igSameLine(0,10);{char label[128];int live=(int)d->stream_count;snprintf(label,sizeof(label),"\xF0\x9F\x94\xB4 %s%s###streamers",LocalizeText("TEXT_STREAMERS"),live?"       ":"");if(igButton(label,(ImVec2){0,0})){toggle_social_panel(&streams_open,LocalizeLabel("TEXT_STREAMERS"));if(streams_open&&ui_social_is_developer())ui_settings_mark_seen("TEXT_STREAMERS");}if(live){ImVec2 end,start;igGetItemRectMax(&end);igGetItemRectMin(&start);message_badge((ImVec2){end.x-24,start.y-1},live);if(igIsItemHovered(0))igSetTooltip(LocalizeText("TEXT_STREAMS_LIVE"),live);}if(ui_social_is_developer()&&radar_allowed(d)&&(!ui_settings_seen("TEXT_STREAMER_RADAR")||!ui_settings_seen("STREAMER_RADAR_CHANGE"))){igSameLine(0,6);ImVec2 at;igGetCursorScreenPos(&at);float w=ui_settings_new_bubble_for(at.x,at.y,igGetFrameHeight(),"TEXT_STREAMERS");igDummy((ImVec2){w,igGetFrameHeight()});}}
     }
     igSameLine(0,10);int notifications=0;for(size_t i=0;i<d->notice_count;i++)if(d->notices[i].type!=SOCIAL_NEW_DM&&d->notices[i].recipient_id==d->self_id&&!d->notices[i].read)notifications++;notifications+=announcements_waiting(d);char bell[96];snprintf(bell,sizeof(bell),"\xF0\x9F\x94\x94 %s",LocalizeText("TEXT_NOTIFICATIONS_78801183"));if(application_button(bell,notifications))raise_window(&notices_open);tour_target("social.bell");notification_gift_badge();
     if(!notices_open&&announcement_translation_new(d)){

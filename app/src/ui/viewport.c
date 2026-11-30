@@ -30,6 +30,10 @@ void ui_viewport(tenv* env) {
   // New render method: the scene is copied onto the window before the
   // interface is drawn (renderer_copy_to_window, in trender), so there is no
   // picture of it to draw here. F10 switches back to the old method below.
+  usr->r->scene_shown = !usr->r->scene_was_empty;
+  usr->r->scene_image_wanted = false;
+  usr->r->scene_direct = usr->r->scene_shown && !vlither_window_copy && renderer_direct_supported(usr->r, ctx);
+  if (!usr->r->scene_shown || usr->r->scene_direct) return;
   if (vlither_window_copy && renderer_window_copy_supported(ctx)) return;
 
   // old render method: the scene as a picture over the whole window, behind

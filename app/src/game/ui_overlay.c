@@ -334,8 +334,9 @@ static void layout_hotkey_menu(tenv* env, float y) {
   user_settings* usrs = &usr->usrs;
   float entry_y = y;
 #ifdef __ANDROID__
-  entry_y = touch_controls_menu(env, y);
-  if (0) {
+  // The Menu button; with a keyboard attached the PC's list follows under it.
+  y = entry_y = touch_controls_menu(env, y);
+  if (touch_controls_keyboard() && hud_visible(env, HUD_HOTKEYS) && usrs->always_show_hotkeys) {
 #else
   if (hud_visible(env, HUD_HOTKEYS) && usrs->always_show_hotkeys) {
 #endif
@@ -783,16 +784,23 @@ void ui_overlay_minimap_only(tenv* env) {
 void ui_overlay_laser(tenv* env) {
   game_data* gdata = &env->usr->gdata;
   user_settings* usrs = &env->usr->usrs;
-  int snakes_len = tdarray_length(gdata->data.snakes);
-  if (!snakes_len || !usrs->hotkeys[HOTKEY_ASSIST].active) return;
-  snake* me = gdata->data.snakes + (snakes_len - 1);
-  if (gdata->data.snake_id != me->id) return;
+#ifdef __ANDROID__
+  // A phone has a laser setting per mode (Settings -> General -> Controls -> Touch Controls).
+  if (!usrs->touch_laser[usrs->hotkeys[HOTKEY_ASSIST].active ? 1 : 0]) return;
+#else
+  if (!usrs->hotkeys[HOTKEY_ASSIST].active) return;
+#endif
+  // By id: the player's own snake is not always the last one in the list.
+  snake* me = tdarray_length(gdata->data.snakes) ? get_snake(gdata, gdata->data.snake_id) : NULL;
+  if (!me) return;
   float a = me->alive_amt * (1 - me->dead_amt);
   float mww2 = env->ctx->size[0] / 2.0f, mhh2 = env->ctx->size[1] / 2.0f;
   float hx = me->xx + me->fx, hy = me->yy + me->fy;
   ImVec2 from = {mww2 + (hx - gdata->data.view_xx) * gdata->data.gsc,
                  mhh2 + (hy - gdata->data.view_yy) * gdata->data.gsc};
   ImVec2 to = {env->ms->pos[0], env->ms->pos[1]};
+  float aim[2];
+  if (touch_controls_aim(env, aim)) to = (ImVec2){aim[0], aim[1]};
   ImU32 color = igColorConvertFloat4ToU32(
       (ImVec4){usrs->laser_color[0], usrs->laser_color[1],
                usrs->laser_color[2], usrs->laser_color[3] * a});
@@ -819,18 +827,15 @@ void ui_overlay(tenv* env) {
   ui_social_set_request_y(igGetMainViewport()->WorkPos.y+8);
 
   int snakes_len = tdarray_length(gdata->data.snakes);
-  // The Android client's joystick and buttons, under every window of the game.
-  {snake* own=get_snake(gdata,gdata->data.snake_id);touch_controls_frame(env,own&&!own->dead);(void)own;}
   if (snakes_len) {
     snake* me = gdata->data.snakes + (snakes_len - 1);
 
     if (gdata->data.snake_id == me->id) {
       int sct = me->sct + me->rsc;
       gdata->data.score = game_score(gdata, sct, me->fam);
-
-      ui_overlay_laser(env);
     }
   }
+  ui_overlay_laser(env);
 
   usr->r->global.minimap_opacity = 0;
   if (usrs->hotkeys[HOTKEY_HUD].active) ui_layout_media_live(env, game_layout_active());
@@ -955,7 +960,7 @@ void ui_overlay(tenv* env) {
     igCalcTextSize(&icon_sz, "\ue971", NULL, false, -1);
     ImVec2 char_sz;
     igCalcTextSize(&char_sz, "-", NULL, false, -1);
-    // Above the name: the activated clan ("Current Clan: [TAG] Name"), or that none is on.
+    // The active clan goes above the player name.
     if (hud_visible(env, HUD_CURRENT_CLAN)) {
       hud_group_begin(env, HUD_CURRENT_CLAN, (ImVec2){style->WindowPadding.x, left_hud_y});
       igTextColored((ImVec4){1, 1, 1, 0.3}, "\ue972");
@@ -1023,9 +1028,10 @@ void ui_overlay(tenv* env) {
     float entry_y = hotkey_y;
 
 #ifdef __ANDROID__
-    // A phone has none of the keys: a Menu button with what they do (pc-port/android_touch.c).
-    entry_y = touch_controls_menu(env, hotkey_y);
-    if (0) {
+    // A phone has none of the keys: a Menu button with what they do (pc-port/android_touch.c). With a keyboard
+    // attached the PC's list follows under it.
+    hotkey_y = entry_y = touch_controls_menu(env, hotkey_y);
+    if (touch_controls_keyboard() && hud_visible(env, HUD_HOTKEYS) && (usrs->hotkeys[HOTKEY_MENU].active || usrs->always_show_hotkeys)) {
 #else
     if (hud_visible(env, HUD_HOTKEYS) && (usrs->hotkeys[HOTKEY_MENU].active || usrs->always_show_hotkeys)) {
 #endif

@@ -153,6 +153,7 @@ enum { SOCIAL_STICKER_MAKE=1, SOCIAL_STICKER_SAVE=2, SOCIAL_STICKER_DROP=3, SOCI
 #define SOCIAL_EMOJI_REFS 128
 enum { SOCIAL_EMOJI_ADD=1, SOCIAL_EMOJI_RENAME=2, SOCIAL_EMOJI_PUBLIC=3, SOCIAL_EMOJI_PRIVATE=4, SOCIAL_EMOJI_DELETE=5, SOCIAL_EMOJI_ALL_PUBLIC=6, SOCIAL_EMOJI_ALL_PRIVATE=7 };
 typedef struct social_clan_emoji { social_id id,team; char name[33],hash[17],tag[15]; bool is_public; } social_clan_emoji;
+#define SOCIAL_CLAN_DECORATIONS 64
 typedef struct social_team { social_id id; char name[64],tag[15],track_tags[48]; bool members_can_invite;
   // Allow Standalone off (backend clan_tag_rules.go): the display tag, and per trigger tag slot (bit 0 slot 1). Tags under
   // SOCIAL_CLAN_TAG_STANDALONE_MIN characters are always brackets only.
@@ -190,6 +191,10 @@ typedef struct social_team { social_id id; char name[64],tag[15],track_tags[48];
   // "active" or "paused" ("" for none), the Discord server's and channel's names, since when, and who last changed it.
   // "pending" waits for an owner or admin to Accept or Deny it here; bridge_requested_by asked for it in Discord.
   char bridge_status[12],bridge_server[100],bridge_channel[100];long long bridge_since;social_id bridge_by,bridge_requested_by;
+  // Clan decorations (backend clan_decorations.go): what it wears of each kind, shaped like a profile's (decorations are
+  // the templates), and, for its members, the ones it owns.
+  int equipped_decorations[4],decorations[4],decoration_colors[4][2],decoration_ids[4];
+  int decoration_stock[SOCIAL_CLAN_DECORATIONS];int decoration_stock_count;
 } social_team;
 // suspended_until: 0 = active, -1 = indefinite, otherwise UTC expiration.
 typedef struct social_clan_marker { social_id team_id,user_id; unsigned color; int kind; char emoji[64]; uint64_t image_hash; bool has_image; uint32_t image[32*32]; } social_clan_marker;
@@ -218,6 +223,9 @@ typedef struct social_message { social_id id, sender_id, target_id; social_chann
   social_id tag_invite;
   // The gift this message carries (see social_gift), 0 for none.
   social_id gift;
+  // A shown-off chest (backend chests.go), kind 0 for none. opened: a shared opening, its squares and hits; the squares
+  // themselves are in social_snapshot.chest_shares (by message ID).
+  struct {int kind,tier,count,squares,hits,best;bool opened;} chest_card;
   social_id sticker; // the sticker this message is (backend stickers.go), 0 for none
   // The picture this message is (backend chat_images.go; name "" for none): its file name, size and when it is deleted.
   struct {char name[96];int width,height;time_t expires;} image;
@@ -237,7 +245,7 @@ typedef struct social_message { social_id id, sender_id, target_id; social_chann
   // When its author last edited it (backend message_edit.go), 0 never: it shows "(edited)".
   time_t edited;
   // A shared party (backend party_cards.go) as it is now: 0 id for none. state: "open", "full", "closed".
-  struct {social_id id,host;int count,limit;char state[8],following[64],platform[12];} party_card;
+  struct {social_id id,host;int count,limit;char state[8],server[32],following[64],platform[12];bool music_room;} party_card;
   // A shared game config or skin (backend config_cards.go): empty hash / code for none.
   struct {char hash[65],name[49];} config_card;
   struct {char code[256],name[49];int accessory,users,likes;social_id item,author;} skin_card; // users/item/author/likes: backend skin_card_users.go
@@ -356,8 +364,11 @@ enum { SOCIAL_ITEM_VIP7=1, SOCIAL_ITEM_VIP30, SOCIAL_ITEM_VIP_PERMANENT, SOCIAL_
 // A gift in a chat: claims of each (a VIP gift: one VIP item each; a points gift: points each), how many are left,
 // whether the viewer claimed it, and the newest claimers' handles.
 #define SOCIAL_DECORATIONS 256
+enum { SOCIAL_DECORATION_FOR_BOTH, SOCIAL_DECORATION_FOR_PLAYERS, SOCIAL_DECORATION_FOR_CLANS };
 typedef struct social_decoration {
   int id, category, variant, currency, price, requirement, count, fresh, palette[2];
+  int target; // SOCIAL_DECORATION_FOR_*: who may wear it (backend clan_decorations.go)
+  int tier; // 1 Common .. 4 Legendary (backend decoration_pricing.go), 0 from older servers
   bool available, can_buy, designed;
   char name[161];
 } social_decoration;
@@ -372,6 +383,24 @@ typedef struct social_gift {
   social_id id, sender_id; int kind, each, claims, left; bool sponsored, ended, mine; char note[404], decoration_name[161]; bool can_claim;
   time_t created_at, expires_at; struct {social_id id;char handle[33];} claimers[10]; size_t claimer_count;
 } social_gift;
+// Chests (backend chests.go): kinds VIP, Coin, Avatar, Card, Profile, Packs; tiers Bronze, Silver, Gold, Diamond.
+enum { SOCIAL_CHEST_VIP=1, SOCIAL_CHEST_COIN, SOCIAL_CHEST_AVATAR, SOCIAL_CHEST_CARD, SOCIAL_CHEST_PROFILE, SOCIAL_CHEST_PACK, SOCIAL_CHEST_KINDS=SOCIAL_CHEST_PACK };
+#define SOCIAL_CHEST_ITEMS 200
+// One reward: kind an item kind (SOCIAL_ITEM_*), a decoration ID or a pack ID; rarity 0-3; chest its chest in the batch;
+// dup: a decoration held 25 times already, paid as quest points.
+typedef struct social_chest_reward { int kind, amount, rarity, chest; bool dup, miss; } social_chest_reward; // miss: the reel landed on nothing
+typedef struct social_chest_open { int seq, kind, tier, count, item_count; social_chest_reward items[SOCIAL_CHEST_ITEMS]; } social_chest_open;
+// Odds per mille (Common, Rare, Epic, Legendary); floor: the least rarity of a chest's last roll; coins: min/max points.
+typedef struct social_chest_info { bool known; int rolls[4], odds[4][4], pack_odds[4][4], floor[4], hit[4], ultra[4], vip_ultra[4], coin_jackpot[4], jackpot_scales, coin_hit[4], coins[4][2], vip_points; } social_chest_info; // hit: per mille a square lands on an item; ultra: of those, per 10000 a snake tag slot (rarity 4); vip_ultra: the same for permanent VIP in VIP chests; coin_jackpot: per 100000 hits, jackpot_scales in Scale chests; coin_hit: Scale chests' own hit per mille (0 on older backends: hit)
+// Top Up (backend topup.go): Scales spent in the store today and this month unlock milestones. A milestone's chests
+// (per tier, of chest_kind), Scales back, Common decorations and decoration packs. claimed: bits by index.
+#define SOCIAL_TOP_UP_STEPS 24
+typedef struct social_top_up_step { int need, chests[4], scales, decorations, packs; } social_top_up_step;
+typedef struct social_top_up {
+  bool known; int day_count, month_count; social_top_up_step day[SOCIAL_TOP_UP_STEPS], month[SOCIAL_TOP_UP_STEPS];
+  int day_spent, month_spent, chest_kind; unsigned day_claimed, month_claimed; time_t day_end, month_end;
+  social_chest_open claim; // the last claim: kind 0 daily / 1 monthly, tier its index; chests as kind 30000+kind*10+tier
+} social_top_up;
 // The viewer's wallet (backend wallet.go): clan points (apart from quest points: for donating to a clan), VIP items in
 // the inventory, timed VIP, the store's prices, and this week's received point gifts.
 typedef struct social_wallet {
@@ -383,7 +412,19 @@ typedef struct social_wallet {
   int tag_slot_items; // tag slots waiting in the inventory, to use or gift
   // Items that arrived in the inventory and are not seen yet (backend inventory_new.go): VIP 7 days, 30 days, permanent, tag slots.
   int new_items[4];
+  // Chests (backend chests.go): held and the price of each kind and tier (0: not offered), the tables, the last opening.
+  int chests[SOCIAL_CHEST_KINDS][4], chest_cost[SOCIAL_CHEST_KINDS][4];
+  social_chest_info chest_info;
+  social_chest_open chest_open;
+  // Bought today per tier, the daily limits (0: none; all 0 on older backends), today's free Bronze draw, when the UTC day ends.
+  int chest_bought[4], chest_limit[4]; bool chest_free; time_t chest_day_end;
+  // Per kind limits on top (0: none; Diamond Scale chests 9 a day) and what was bought of each today.
+  int chest_kind_bought[SOCIAL_CHEST_KINDS][4], chest_kind_limit[SOCIAL_CHEST_KINDS][4];
+  social_top_up top_up;
 } social_wallet;
+// Chest openings shared in the chats, newest last, to watch again.
+#define SOCIAL_CHEST_SHARES 24
+typedef struct social_chest_share { social_id message_id; social_chest_open open; } social_chest_share;
 // Daily, weekly and milestone quests (backend quests.go).
 enum { SOCIAL_QUEST_WARMUP=1, SOCIAL_QUEST_GROWER, SOCIAL_QUEST_BIG_GROWER, SOCIAL_QUEST_HUNTER, SOCIAL_QUEST_DOUBLE, SOCIAL_QUEST_TIME, SOCIAL_QUEST_SURVIVOR, SOCIAL_QUEST_TOP, SOCIAL_QUEST_DOME_KILLS, SOCIAL_QUEST_DOME_SCORE, SOCIAL_QUEST_CLAN_RUN, SOCIAL_QUEST_KINDS };
 enum { SOCIAL_WEEKLY_REGULAR, SOCIAL_WEEKLY_CENTURION, SOCIAL_WEEKLY_BIG_SNAKE, SOCIAL_WEEKLY_CONSISTENT, SOCIAL_WEEKLY_DOME,
@@ -553,6 +594,7 @@ typedef struct social_snapshot {
   social_friendship friends[SOCIAL_REQUESTS]; size_t friend_count;
   social_request requests[SOCIAL_REQUESTS]; size_t request_count;
   social_message messages[SOCIAL_MESSAGES]; size_t message_count;
+  social_chest_share chest_shares[SOCIAL_CHEST_SHARES]; size_t chest_share_count;
   social_notification notices[SOCIAL_NOTIFICATIONS]; size_t notice_count;
   social_skin skins[SOCIAL_SKINS]; size_t skin_count;
   social_snake_tag tags[SOCIAL_TAGS]; size_t tag_count;
@@ -704,7 +746,7 @@ typedef enum social_action {
   SOCIAL_EDIT_MESSAGE=205, // item_id: the player's own text message, less than an hour old; text: its new text (backend message_edit.go)
   SOCIAL_SHARE_PARTY=207, // channel 0 / 5 / 2 (user_id): shares the player's party as a card (backend party_cards.go)
   SOCIAL_JOIN_PARTY_CARD=208, // item_id: the party of a shared card
-  SOCIAL_PARTY_RADAR=209, // the host: value 1/0; text "platform:channel"; code "x,y" (0..1) of the streamer's dot
+  SOCIAL_PARTY_RADAR=209, // the host: value 1/0; text "platform:channel"; code "x,y" (0..1), empty while searching
   SOCIAL_SHARE_CONFIG=210, // VIP: asset the preset (JSON), text its name, code its hash; channel and target as a message (backend config_cards.go)
   SOCIAL_ASSIGN_CLAIMABLE_CLAN=217, // developers: item_id a claimable clan, team_id the Vlither-Social clan it becomes part of, value 1 its icon and banner too (backend clan_twins.go)
   SOCIAL_SHARE_SKIN=211, // asset the skin code, text its name; channel and target as a message (backend skin_cards.go)
@@ -722,6 +764,14 @@ typedef enum social_action {
   SOCIAL_MUSIC_CHAT=227, // team_id: current room; value 9 for an image, 10 for a voice message
   SOCIAL_UNDO_ANNOUNCEMENT=228, // item_id: staff notification to withdraw and reverse
   SOCIAL_CLAN_DISCORD_BRIDGE=243, // team_id; value 1 pause, 2 resume, 3 unlink, 4 accept, 5 deny the clan's Discord bridge (owner and admins; backend discord_clan_bridge.go)
+  SOCIAL_BUY_CLAN_DECORATION=244, // team_id, item_id: the decoration, value: its price; paid from the stash (owner and admins; backend clan_decorations.go)
+  SOCIAL_BUY_CHEST=246, // item_id: chest kind, value: tier (1-4), duration_seconds: how many (1-10), team_id: unit price seen (backend chests.go)
+  SOCIAL_OPEN_CHEST=247, // item_id: chest kind, value: tier, duration_seconds: how many (1-50)
+  SOCIAL_SHARE_CHEST=248, // item_id: chest kind, value: tier, duration_seconds: how many to show; channel and target as a message; code "opened": the last opening
+  SOCIAL_FREE_CHEST=249, // item_id: chest kind (Avatar, Card or Profile); today's free Bronze chest, opened at once
+  SOCIAL_TOP_UP_CLAIM=251, // item_id: 0 daily, 1 monthly; value: the milestone's index (backend topup.go)
+  SOCIAL_RECYCLE=250, // text: "kind:id:count" joined by commas (d decoration, v VIP item, s tag slots, c chest kind*10+tier) (backend recycle.go)
+  SOCIAL_EQUIP_CLAN_DECORATION=245, // team_id, item_id: the decoration the clan wears, or 0 with value its kind (1-4) to take it off
   // Signed-out requests with their own endpoints; never sent as command numbers.
   SOCIAL_REQUEST_LOGIN_CODE=1000,SOCIAL_LOGIN,
   SOCIAL_LOGIN_PASSWORD, // text: the handle, secret: the password

@@ -392,7 +392,12 @@ static void ui_update_body(tenv* env) {
     igSeparator();ImVec2 room;igGetContentRegionAvail(&room);float width=st.required?(room.x-12)*.5f:room.x;
     update_choice picked=CHOICE_NONE;if(update_action("TEXT_UPDATE_NOW",(ImVec2){width,42},(ImVec4){.12f,.43f,.24f,1}))picked=CHOICE_NOW;
     if(st.required){igSameLine(0,12);if(igButton(LocalizeLabel("TEXT_QUIT_37B3DBF0"),(ImVec2){width,42}))env->config.running=false;}
+#ifdef __ANDROID__
+    // A phone installs through the system's installer at once: there is no "on restart".
+    else{float half=room.x;if(update_action("TEXT_UPDATE_POSTPONE",(ImVec2){half,38},(ImVec4){.58f,.15f,.18f,1})){postponed=true;igCloseCurrentPopup();}}
+#else
     else{float half=(room.x-12)*.5f;if(update_action("TEXT_UPDATE_ON_RESTART",(ImVec2){half,38},(ImVec4){.66f,.32f,.09f,1}))picked=CHOICE_ON_RESTART;igSameLine(0,12);if(update_action("TEXT_UPDATE_POSTPONE",(ImVec2){half,38},(ImVec4){.58f,.15f,.18f,1})){postponed=true;igCloseCurrentPopup();}}
+#endif
     if(picked!=CHOICE_NONE){choice=picked;updater_download();igCloseCurrentPopup();}igEndPopup();
   }
   igPopStyleVar(3);
@@ -409,8 +414,10 @@ static void ui_update_body(tenv* env) {
     igSpacing();igProgressBar(fminf(fraction, 1), (ImVec2){-1, 14}, NULL);igSpacing();
     snprintf(line, sizeof(line), LocalizeText("TEXT_UPDATE_PROGRESS"), (double)st.done / megabyte, (double)st.total / megabyte, st.speed / megabyte);
     centered_text(line, (ImVec4){.65f, .7f, .75f, 1});
+#ifndef __ANDROID__ // the APK download cannot be stopped halfway
     ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - button_width(LocalizeText("TEXT_CANCEL_19766ED6"))) * .5f));
     if (igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"), (ImVec2){0, 0})) updater_cancel();
+#endif
     igEndPopup();
   }
   igPopStyleVar(2);

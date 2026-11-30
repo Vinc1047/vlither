@@ -334,9 +334,9 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
           .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
           .pNext = NULL,
           .flags = 0,
-          .attachmentCount = 1,
+          .attachmentCount = context->window_depth ? 2 : 1,
           .pAttachments =
-              &(VkAttachmentDescription){
+              (VkAttachmentDescription[]){{
                   .flags = 0,
                   .format = context->surface_format.format,
                   .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -348,6 +348,15 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
                   .initialLayout = load ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                                         : VK_IMAGE_LAYOUT_UNDEFINED,
                   .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR},
+                  // Matches the scene pass's depth (renderer.c). Nothing drawn after a continue uses it.
+                  {.format = VK_FORMAT_D16_UNORM,
+                   .samples = VK_SAMPLE_COUNT_1_BIT,
+                   .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                   .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                   .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                   .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                   .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                   .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}},
           .subpassCount = 1,
           .pSubpasses =
               &(VkSubpassDescription){
@@ -361,7 +370,12 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
                           .attachment = 0,
                           .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
                   .pResolveAttachments = NULL,
-                  .pDepthStencilAttachment = NULL,
+                  .pDepthStencilAttachment =
+                      context->window_depth
+                          ? &(VkAttachmentReference){
+                                .attachment = 1,
+                                .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}
+                          : NULL,
                   .preserveAttachmentCount = 0,
                   .pPreserveAttachments = NULL},
           .dependencyCount = 2,
@@ -431,6 +445,39 @@ void _tcontext_create_views(tcontext* context) {
                     .layerCount = 1}},
         NULL, &context->swapchain_frames[i].image_view);
 
+    _tcontext_swapchain_frame* sf = &context->swapchain_frames[i];
+    if (context->window_depth) {
+      // Transient: on a tiled (phone) GPU it lives in tile memory only, when the driver offers lazy memory.
+      VkImageCreateInfo depth_info = {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+          .imageType = VK_IMAGE_TYPE_2D,
+          .format = VK_FORMAT_D16_UNORM,
+          .extent = {.width = context->size[0], .height = context->size[1], .depth = 1},
+          .mipLevels = 1,
+          .arrayLayers = 1,
+          .samples = VK_SAMPLE_COUNT_1_BIT,
+          .tiling = VK_IMAGE_TILING_OPTIMAL,
+          .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+          .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+          .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+      if (vmaCreateImage(context->allocator, &depth_info,
+                         &(VmaAllocationCreateInfo){.usage = VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED},
+                         &sf->depth, &sf->depth_memory, NULL) != VK_SUCCESS)
+        vmaCreateImage(context->allocator, &depth_info,
+                       &(VmaAllocationCreateInfo){.usage = VMA_MEMORY_USAGE_AUTO},
+                       &sf->depth, &sf->depth_memory, NULL);
+      vkCreateImageView(
+          context->device,
+          &(VkImageViewCreateInfo){
+              .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+              .image = sf->depth,
+              .viewType = VK_IMAGE_VIEW_TYPE_2D,
+              .format = VK_FORMAT_D16_UNORM,
+              .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                   .levelCount = 1,
+                                   .layerCount = 1}},
+          NULL, &sf->depth_view);
+    }
     vkCreateFramebuffer(
         context->device,
         &(VkFramebufferCreateInfo){
@@ -438,8 +485,8 @@ void _tcontext_create_views(tcontext* context) {
             .pNext = NULL,
             .flags = 0,
             .renderPass = context->renderpass,
-            .attachmentCount = 1,
-            .pAttachments = &context->swapchain_frames[i].image_view,
+            .attachmentCount = context->window_depth ? 2 : 1,
+            .pAttachments = (VkImageView[]){sf->image_view, sf->depth_view},
             .width = context->size[0],
             .height = context->size[1],
             .layers = 1},
@@ -579,6 +626,19 @@ void _tcontext_create_descriptor_pool(tcontext* context) {
       NULL, &context->descriptor_pool);
 }
 
+static void _tcontext_destroy_views(tcontext* context) {
+  for (int i = 0; i < context->image_count; i++) {
+    _tcontext_swapchain_frame* sf = &context->swapchain_frames[i];
+    vkDestroyFramebuffer(context->device, sf->framebuffer, NULL);
+    vkDestroyImageView(context->device, sf->image_view, NULL);
+    if (context->window_depth) {
+      vkDestroyImageView(context->device, sf->depth_view, NULL);
+      vmaDestroyImage(context->allocator, sf->depth, sf->depth_memory);
+    }
+  }
+  free(context->swapchain_frames);
+}
+
 tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
   tcontext* context = malloc(sizeof(tcontext));
   context->after_render = NULL;
@@ -598,11 +658,17 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
   }
   _tcontext_create_device(context);
   _tcontext_create_swapchain(context, vsync);
+#ifdef __ANDROID__
+  context->window_depth = context->surface_format.format == VK_FORMAT_R8G8B8A8_UNORM;
+#else
+  context->window_depth = false;
+#endif
   _tcontext_create_renderpass(context, false, &context->renderpass);
   _tcontext_create_renderpass(context, true, &context->load_renderpass);
+  // The views may need the allocator (window_depth).
+  _tcontext_create_allocator(context);
   _tcontext_create_views(context);
   _tcontext_create_frames(context);
-  _tcontext_create_allocator(context);
   _tcontext_create_descriptor_pool(context);
   return context;
 }
@@ -611,13 +677,7 @@ void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
   tcontext_wait_idle(context);
   context->old_swapchain = context->swapchain;
 
-  for (int i = 0; i < context->image_count; i++) {
-    vkDestroyFramebuffer(context->device,
-                         context->swapchain_frames[i].framebuffer, NULL);
-    vkDestroyImageView(context->device, context->swapchain_frames[i].image_view,
-                       NULL);
-  }
-  free(context->swapchain_frames);
+  _tcontext_destroy_views(context);
 
   _tcontext_create_swapchain(context, vsync);
   vkDestroySwapchainKHR(context->device, context->old_swapchain, NULL);
@@ -630,11 +690,7 @@ void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
 // background, and a new one is made when it comes back). The swapchain is made again on it.
 void tcontext_replace_surface(tcontext* context, twindow* window, bool vsync) {
   tcontext_wait_idle(context);
-  for (int i = 0; i < context->image_count; i++) {
-    vkDestroyFramebuffer(context->device, context->swapchain_frames[i].framebuffer, NULL);
-    vkDestroyImageView(context->device, context->swapchain_frames[i].image_view, NULL);
-  }
-  free(context->swapchain_frames);
+  _tcontext_destroy_views(context);
   vkDestroySwapchainKHR(context->device, context->swapchain, NULL);
   vkDestroySurfaceKHR(context->instance, context->surface, NULL);
   _tcontext_create_surface(context, window);
@@ -701,11 +757,12 @@ void tcontext_clear(tcontext* context, const vec4 clear_color) {
           .renderArea = {.offset = {.x = 0, .y = 0},
                          .extent = {.width = context->size[0],
                                     .height = context->size[1]}},
-          .clearValueCount = 1,
+          .clearValueCount = context->window_depth ? 2 : 1,
           .pClearValues =
-              &(VkClearValue){
-                  .color = {.float32 = {clear_color[0], clear_color[1],
-                                        clear_color[2], clear_color[3]}}}},
+              (VkClearValue[]){
+                  {.color = {.float32 = {clear_color[0], clear_color[1],
+                                         clear_color[2], clear_color[3]}}},
+                  {.depthStencil = {1.0f, 0}}}},
       VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -724,8 +781,8 @@ void tcontext_continue(tcontext* context) {
           .renderArea = {.offset = {.x = 0, .y = 0},
                          .extent = {.width = context->size[0],
                                     .height = context->size[1]}},
-          .clearValueCount = 0,
-          .pClearValues = NULL},
+          .clearValueCount = context->window_depth ? 2 : 0,
+          .pClearValues = context->window_depth ? (VkClearValue[]){{.color = {.float32 = {0}}}, {.depthStencil = {1.0f, 0}}} : NULL},
       VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -751,8 +808,8 @@ void tcontext_capture_point(tcontext* context) {
           .renderArea = {.offset = {.x = 0, .y = 0},
                          .extent = {.width = context->size[0],
                                     .height = context->size[1]}},
-          .clearValueCount = 0,
-          .pClearValues = NULL},
+          .clearValueCount = context->window_depth ? 2 : 0,
+          .pClearValues = context->window_depth ? (VkClearValue[]){{.color = {.float32 = {0}}}, {.depthStencil = {1.0f, 0}}} : NULL},
       VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -811,6 +868,7 @@ void tcontext_wait_idle(tcontext* context) { vkQueueWaitIdle(context->queue); }
 
 void tcontext_destroy(tcontext* context) {
   vkDestroyDescriptorPool(context->device, context->descriptor_pool, NULL);
+  _tcontext_destroy_views(context); // its depth images come from the allocator
   vmaDestroyAllocator(context->allocator);
 
   vkDestroyFence(context->device, context->transfer_fence, NULL);
@@ -829,14 +887,6 @@ void tcontext_destroy(tcontext* context) {
   free(context->render_completes);
   free(context->frames);
 
-  for (int i = 0; i < context->image_count; i++) {
-    vkDestroyFramebuffer(context->device,
-                         context->swapchain_frames[i].framebuffer, NULL);
-    vkDestroyImageView(context->device, context->swapchain_frames[i].image_view,
-                       NULL);
-  }
-
-  free(context->swapchain_frames);
   vkDestroyRenderPass(context->device, context->renderpass, NULL);
   vkDestroyRenderPass(context->device, context->load_renderpass, NULL);
   vkDestroySwapchainKHR(context->device, context->swapchain, NULL);

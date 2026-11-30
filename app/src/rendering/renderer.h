@@ -73,6 +73,12 @@ typedef struct renderer {
   // window pixels). The settings' preview draws its small scene there and nowhere else.
   float clip[4];
   bool recording_skin;
+  // A scene with nothing in it (the menus) is neither rendered nor drawn as a picture: two full-screen passes
+  // for a plain colour cost phones a lot of frame time. scene_shown is set by ui_viewport from the last frame.
+  bool scene_shown, scene_was_empty;
+  // Direct: the scene is drawn straight into the window pass (renderer_render_direct), no picture of it.
+  // scene_image_wanted: something samples the off-screen picture this frame anyway (the settings preview).
+  bool scene_direct, scene_image_wanted;
 
   VkSampler linear_sampler;
   VkSampler nearest_sampler;
@@ -122,6 +128,13 @@ void renderer_render_cursor(renderer* r, tcontext* ctx);
 void renderer_destroy(renderer* r, tcontext* ctx);
 void renderer_resize(renderer* r, tcontext* ctx, ivec2 size);
 void renderer_clear_instances(renderer* r);
+bool renderer_scene_empty(const renderer* r);
+// Phones (tcontext window_depth): one full-screen pass less, and no off-screen picture to write and read back.
+// Needs the scene at the window's own size (no Resolution scale).
+bool renderer_direct_supported(const renderer* r, const tcontext* ctx);
+// Before the window pass begins (uploads), then inside it right after tcontext_clear.
+void renderer_direct_prepare(renderer* r, tcontext* ctx);
+void renderer_render_direct(renderer* r, tcontext* ctx);
 void renderer_recording_mode(renderer* r,int mode);
 void renderer_recording_pass(renderer* r,bool recorded);
 

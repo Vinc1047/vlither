@@ -384,7 +384,7 @@ void updater_finish(void) {
   relaunch();
 }
 
-#else
+#elif !defined(__ANDROID__) // Android: apk-implementation/pc-port/android_update.c
 
 void updater_startup(void) {}
 void updater_status_get(updater_status* out) { memset(out, 0, sizeof(*out)); }

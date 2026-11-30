@@ -42,6 +42,17 @@ static void vip_bonus_line(const char* text,bool effects){
     igSameLine(0,0);line=true;at=end;}
   if(line)igNewLine();
 }
+// Every bonus, grouped, each with a small diamond. Also in an inventory VIP item's details (gifts_ui.inc).
+static void vip_bonus_list(bool effects){
+  float gem=igGetFontSize()*.8f;
+  for(int g=0;g<5;g++){
+    igSeparatorText(LocalizeText(vip_bonus_groups[g]));
+    for(size_t i=0;i<sizeof(vip_bonus_lines)/sizeof(vip_bonus_lines[0]);i++){if(vip_bonus_lines[i].group!=g)continue;
+      ImVec2 at;igGetCursorScreenPos(&at);draw_vip_badge((ImVec2){at.x+2,at.y+(igGetTextLineHeight()-gem)*.5f},gem,false);
+      igIndent(gem+12);vip_bonus_line(LocalizeText(vip_bonus_lines[i].key),effects);igUnindent(gem+12);}
+    igSpacing();
+  }
+}
 // A window of its own rather than an ImGui popup: opening one from the top level would close a popup the diamond was
 // clicked in (a profile popup, a chat's member list). Close or Escape closes it.
 static bool vip_bonuses_open;
@@ -74,14 +85,7 @@ static void draw_vip_bonuses_popup(void){
   float buttons=igGetFrameHeightWithSpacing()+igGetStyle()->ItemSpacing.y*2;
   igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){0,0,0,0});
   ui_social_begin_child("##vip_bonus_list",(ImVec2){0,-buttons},0,0);igPopStyleColor(1);
-  float gem=igGetFontSize()*.8f;
-  for(int g=0;g<5;g++){
-    igSeparatorText(LocalizeText(vip_bonus_groups[g]));
-    for(size_t i=0;i<sizeof(vip_bonus_lines)/sizeof(vip_bonus_lines[0]);i++){if(vip_bonus_lines[i].group!=g)continue;
-      ImVec2 at;igGetCursorScreenPos(&at);draw_vip_badge((ImVec2){at.x+2,at.y+(igGetTextLineHeight()-gem)*.5f},gem,false);
-      igIndent(gem+12);vip_bonus_line(LocalizeText(vip_bonus_lines[i].key),effects);igUnindent(gem+12);}
-    igSpacing();
-  }
+  vip_bonus_list(effects);
   igEndChild();
   igSpacing();
   // A player without VIP is led to the store; Close (or Escape) closes it.

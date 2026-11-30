@@ -1830,7 +1830,12 @@ static void music_now_playing(struct mg_str snapshot,bool host) {
   igEndDisabled();
   music_track_popup(music_find_track(snapshot,music_ui.detail_track),
       music_flag(snapshot,"$.playlistControls") && (host || music_ui.public_room));
+#ifdef __ANDROID__
+  // No WebView2 on a phone: the room's chat and list work, the music plays on PC.
+  igTextWrapped("%s",LocalizeText("TEXT_MUSIC_PLAYER_PHONE"));
+#else
   if(music_player_failed()) igTextWrapped("%s",LocalizeText("TEXT_MUSIC_PLAYER_ERROR"));
+#endif
 }
 
 static void music_listeners_view(struct mg_str snapshot,const social_snapshot* d,unsigned host_id,bool moderate) {

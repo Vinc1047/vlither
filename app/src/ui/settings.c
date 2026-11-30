@@ -29,6 +29,7 @@
 #include "../user.h"
 #include "popup_utils.h"
 #include "../game/settings_presets.h"
+#include "../game/touch_controls.h"
 #include "game_layout_editor.h"
 #include "../rendering/animated_background.h"
 #ifdef _WIN32
@@ -180,7 +181,7 @@ static const struct { const char* key; int page, kind; } added[]={
  // The chat bridge (social_ui.c Privacy page): Show my Global messages on Discord.
  {"TEXT_PRIVACY_DISCORD_BRIDGE",-1,0},
  // The moderator list of sent notices (announcement_ui.inc): grouped by date, with these controls added to it.
- {"CLAN_EMOJIS",-1,0},{"CLAN_DISCORD_BRIDGE",-1,0},{"CHAT_STICKERS",-1,0},{"CHAT_STICKER_FAVORITES",-1,0},{"CHAT_STICKER_EXPLORE",-1,0},{"CLAN_LEVELS",-1,0},{"CLAN_MEMBER_CARD",-1,0},{"CLAN_XP_GRAPH",-1,0},{"REACTION_CLAN_EMOJIS",-1,0},
+ {"CLAN_EMOJIS",-1,0},{"CLAN_DISCORD_BRIDGE",-1,0},{"CHAT_STICKERS",-1,0},{"CHAT_STICKER_FAVORITES",-1,0},{"CHAT_STICKER_EXPLORE",-1,0},{"CLAN_LEVELS",-1,0},{"CLAN_MEMBER_CARD",-1,0},{"CLAN_CLAIMABLE_MEMBERS",-1,0},{"CLAN_XP_GRAPH",-1,0},{"CLAN_STATS_TIER_LIST",-1,0},{"REACTION_CLAN_EMOJIS",-1,0},
  // The clan emoji editor (clan_emoji_editor.inc, 2026-11-21), added to the Emojis section later.
  {"CLAN_EMOJI_EDITOR",-1,0},
  // The minimap marker image editor (clan_emoji_editor.inc, 2026-11-21), added to Gameplay → Team → Configure marker later.
@@ -197,7 +198,7 @@ static const struct { const char* key; int page, kind; } added[]={
  {"CHAT_SEND_AS_STAFF",-1,0},{"PARTY_SHARE",-1,0},{"CHAT_SHARE_CONFIG",-1,0},{"CHAT_SHARE_SKIN",-1,0},{"MINIMAP_ICON_SIZE",-1,0},{"SKIN_PREVIEW_ZOOM",-1,0},{"ACCOUNT_SWITCHER",-1,0},
  // The chat picker (chat_picker_ui.inc, 2026-11-21): the smiley's window, its search and its GIF / Stickers tabs; voice
  // messages (chat_voice_ui.inc), a row of the + menu.
- {"CHAT_EMOJI_PICKER",-1,0},{"CHAT_EMOJI_SEARCH",-1,0},{"CHAT_PICKER_TABS",-1,0},{"CHAT_VOICE",-1,0},{"REWARDS_QUESTS_TAB",-1,0},{"REWARDS_INVENTORY_TAB",-1,0},{"REWARDS_VIP_TAB",-1,0},{"REWARDS_STORE_VIP_TIMED",-1,0},{"PROFILE_DECORATION",-1,0},{"PROFILE_DECORATION_PACKS",-1,0},{"APPEARANCE_DECORATIONS",-1,0},{"ANNOUNCE_DECORATIONS",-1,0},{"DECORATION_STUDIO",-1,0},{"TEXT_ANNOUNCE_QUEST_POINTS",-1,0},
+ {"CHAT_EMOJI_PICKER",-1,0},{"CHAT_EMOJI_SEARCH",-1,0},{"CHAT_PICKER_TABS",-1,0},{"CHAT_VOICE",-1,0},{"REWARDS_QUESTS_TAB",-1,0},{"REWARDS_INVENTORY_TAB",-1,0},{"REWARDS_VIP_TAB",-1,0},{"REWARDS_STORE_VIP_TIMED",-1,0},{"PROFILE_DECORATION",-1,0},{"PROFILE_DECORATION_PACKS",-1,0},{"APPEARANCE_DECORATIONS",-1,0},{"ANNOUNCE_DECORATIONS",-1,0},{"DECORATION_STUDIO",-1,0},{"CLAN_DECORATIONS",-1,0},{"STORE_CHESTS",-1,0},{"INVENTORY_CHESTS",-1,0},{"INVENTORY_RECYCLE",-1,0},{"REWARDS_TOP_UP_TAB",-1,0},{"TEXT_ANNOUNCE_QUEST_POINTS",-1,0},
  // Snake Tags (snake_tags_ui.inc): several tags of the player's own, and slots to buy for them.
  {"TAG_SLOTS",-1,0},
  // The weekly quests' day runs (gifts_ui.inc, 2026-11-22): signing in, chatting and playing on 7 days in a row.
@@ -307,12 +308,14 @@ static const struct { const char* parent; const char* child; } bubble_children[]
  {"CHAT_EMOJI_PICKER","CHAT_EMOJI_SEARCH"},{"CHAT_EMOJI_PICKER","CHAT_PICKER_TABS"},{"CHAT_EMOJI_PICKER","CHAT_STICKERS"},
  // The clan Level section's 7-day XP graph (2026-11-21), added to it later: opened by clicking the XP bar.
  {"CLAN_LEVELS","CLAN_XP_GRAPH"},
+ // The claimable accounts on clan Members (2026-11-29), added to the member list later.
+ {"CLAN_MEMBER_CARD","CLAN_CLAIMABLE_MEMBERS"},
  // The clan emoji editor (2026-11-21), added to the Emojis section later: opened by Choose picture.
  {"CLAN_EMOJIS","CLAN_EMOJI_EDITOR"},
  {"CHAT_STICKERS","CHAT_STICKER_FAVORITES"},{"CHAT_STICKERS","CHAT_STICKER_EXPLORE"},
  // Static Name on the unclaimed account editor (2026-11-28): reached through the Admin button and its Reserved page.
  {"STAFF_ADMIN_PAGES","RESERVED_STATIC_NAME"},
- {"STAFF_ADMIN_PAGES","STAFF_ADMIN_WARNINGS"},{"STAFF_ADMIN_PAGES","DECORATION_STUDIO"},{"PROFILE_DECORATION","PROFILE_DECORATION_PACKS"},{"STAFF_ADMIN_PAGES","STAFF_ADMIN_REQUESTS"},
+ {"STAFF_ADMIN_PAGES","STAFF_ADMIN_WARNINGS"},{"STAFF_ADMIN_PAGES","DECORATION_STUDIO"},{"PROFILE_DECORATION","PROFILE_DECORATION_PACKS"},{"STORE_CHESTS","INVENTORY_CHESTS"},{"REWARDS_INVENTORY_TAB","INVENTORY_RECYCLE"},{"STAFF_ADMIN_PAGES","STAFF_ADMIN_REQUESTS"},
  {"TEXT_HOTKEY_PICKER_TITLE","TEXT_HOTKEY_WHEEL"},{"TEXT_HOTKEY_PICKER_TITLE","TEXT_HOTKEY_CONFIRM_SELECTION"},
  {"KILLCAM_MY_CLIPS","TEXT_CLIP_BATTLEDOME_TAB"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_ACK_ALL_NEW"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_MULTI_SELECT"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_CREATOR_HEART"},{"KILLCAM_MY_CLIPS","CLIP_COMMENT_STICKERS"},
  {"TEXT_PARTNER_PROGRAM","PARTNER_PROGRAM_SHORTCUT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_WEEKLY_PLAY"},{"TEXT_PARTNER_OPEN_PAGE","TEXT_PARTNER_WEEKLY_PLAY"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_DISCORD_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_PURCHASE_CONFIRM"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_REFRESH"},{"TEXT_PARTNER_CONTRACT","TEXT_PARTNER_REFRESH"},{"TEXT_PARTNER_CLAIM","TEXT_PARTNER_CLAIM_ALL"},{"TEXT_PARTNER_DISCORD_REWARDS","TEXT_PARTNER_DISCORD_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CLAIM"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_DISCORD_REWARDS"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_EULA_ACCEPT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_LINK"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_ENTER_CODE"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CONTRACT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_OPEN_PAGE"},{"TEXT_PARTNER_OPEN_PAGE","TEXT_PARTNER_SPECTATOR"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_STATS"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_STREAMING"},
@@ -353,7 +356,7 @@ bool ui_settings_new_bubble_clicked(void){return bubble_clicked;}
 // Any setting on a settings page not clicked yet: the main menu's Settings button shows the way to it (2026-11-23).
 bool ui_settings_any_new(void){
   static int frame=-100;static bool any;if(igGetFrameCount()-frame<15&&igGetFrameCount()>=frame)return any; // looked up a few times a second
-  frame=igGetFrameCount();any=false;for(int p=0;p<PAGES&&!any;p++)if(p!=PAGE_GAMEPLAY&&settings_section_new(p,0))any=true;return any;
+  frame=igGetFrameCount();any=false;for(int p=0;p<PAGES&&!any;p++)if(p!=PAGE_GAMEPLAY&&(p!=PAGE_HOTKEYS||touch_controls_keyboard())&&settings_section_new(p,0))any=true;return any;
 }
 float ui_settings_new_bubble(float x,float y,float line){
   bubble_clicked=false;
@@ -1130,13 +1133,20 @@ static const struct { const char* text; int kind; } general_settings[] = {
   {"TEXT_ZOOM_STEP_99C6C921", GENERAL_DISPLAY}, {"TEXT_DISABLE_ZOOM", GENERAL_DISPLAY},
   {"TEXT_MAIN_MENU_BACKGROUND_LABEL", GENERAL_BACKGROUNDS}, {"TEXT_GAME_BACKGROUND_LABEL", GENERAL_BACKGROUNDS}, {"TEXT_BORDER_COLOR_A55532CE", GENERAL_DISPLAY}, {"TEXT_MAP_CENTER_CIRCLE",GENERAL_DISPLAY},
 #ifdef __ANDROID__
-  {"TEXT_TOUCH_CONTROLS", GENERAL_CONTROLS}, {"TEXT_TOUCH_STEERING", GENERAL_CONTROLS}, {"TEXT_TOUCH_SIZE", GENERAL_CONTROLS}, {"TEXT_TOUCH_BOOST", GENERAL_CONTROLS}, {"TEXT_TOUCH_ZOOM", GENERAL_CONTROLS}, {"TEXT_TOUCH_OPACITY", GENERAL_CONTROLS},
+  {"TEXT_TOUCH_CONTROLS", GENERAL_CONTROLS}, {"TEXT_TOUCH_STEERING", GENERAL_CONTROLS}, {"TEXT_TOUCH_SIZE", GENERAL_CONTROLS}, {"TEXT_TOUCH_BOOST", GENERAL_CONTROLS}, {"TEXT_TOUCH_ZOOM", GENERAL_CONTROLS}, {"TEXT_TOUCH_OPACITY", GENERAL_CONTROLS}, {"TEXT_TOUCH_PLACE", GENERAL_CONTROLS}, {"TEXT_TOUCH_LASER", GENERAL_CONTROLS}, {"TEXT_TOUCH_CROSSHAIR", GENERAL_CONTROLS},
 #endif
   {"TEXT_INSTANT_RESTART_A083EDB4", GENERAL_CONTROLS}, {"TEXT_RESTART_WITH_RIGHT_CLICK_7D1B957B", GENERAL_CONTROLS},
   {"TEXT_QUIT_WITH_MIDDLE_CLICK_B861D3A5", GENERAL_CONTROLS}, {"TEXT_REVERSE_STEERING", GENERAL_CONTROLS}, {"TEXT_SIGNAL_MENU_STYLE", GENERAL_CONTROLS},
   {"TEXT_KILLCAM_TITLE", GENERAL_ADVANCED}, {"TEXT_HEAD_MARKER_STYLE", GENERAL_ADVANCED}, {"TEXT_LASER_COLOR_5DDB3F6E", GENERAL_ADVANCED},
   {"TEXT_LASER_THICKNESS_8D3BC7D1", GENERAL_ADVANCED}, {"TEXT_BOT_CIRCLE_AFTER_SCORE_9B42E750", GENERAL_ADVANCED},
   {"TEXT_BOT_RADIUS_MULTIPLIER_B754441A", GENERAL_ADVANCED}, {"TEXT_BOT_DETECTION_F21FF454", GENERAL_ADVANCED}, {"TEXT_ENTER_BOT_IN_CHAT_2BBB5B31", GENERAL_ADVANCED}};
+// Settings that need a keyboard or a mouse, left out of the page and the search without one (phones).
+static bool general_setting_shown(const user_settings* usrs, const char* text) {
+  if (!strcmp(text, "TEXT_ALWAYS_SHOW_HOTKEYS") || !strcmp(text, "TEXT_SIGNAL_MENU_STYLE")) return touch_controls_keyboard();
+  if (!strcmp(text, "TEXT_RESTART_WITH_RIGHT_CLICK_7D1B957B") || !strcmp(text, "TEXT_QUIT_WITH_MIDDLE_CLICK_B861D3A5")) return touch_controls_mouse();
+  if (!strcmp(text, "TEXT_STEERING_ADJUSTMENT")) return touch_controls_mouse() || usrs->touch_steer == TOUCH_STEER_FINGER;
+  return true;
+}
 // Whether text has what was typed in it, big or small letters alike.
 static bool search_matches(const char* text, const char* query) {
   size_t length = strlen(query);
@@ -1158,7 +1168,7 @@ static int search_results(user_settings* usrs, settings_nav_item* items, int roo
       ADD(general_kind_names[k], 1, PAGE_GENERAL, k, NULL, false);
     }
     for (size_t s = 0; s < sizeof(general_settings) / sizeof(general_settings[0]); s++) {
-      if (general_settings[s].kind != k || !search_matches(LocalizeText(general_settings[s].text), query)) continue;
+      if (general_settings[s].kind != k || !general_setting_shown(usrs, general_settings[s].text) || !search_matches(LocalizeText(general_settings[s].text), query)) continue;
       if (!page_added) { ADD("TEXT_SETTINGS_NAV_GENERAL", 0, PAGE_GENERAL, 0, NULL, false); page_added = true; }
       if (!kind_added) { ADD(general_kind_names[k], 1, PAGE_GENERAL, k, NULL, false); kind_added = true; }
       ADD(general_settings[s].text, 2, PAGE_GENERAL, k, NULL, true);
@@ -1179,7 +1189,7 @@ static int search_results(user_settings* usrs, settings_nav_item* items, int roo
   page_added = false;
   static const char* const other_hotkeys[] = {"TEXT_CONFIGURE_GAME_ACTIONS","TEXT_HEAD_MARKER_1C233112", "TEXT_CHATS_EF5B4049", "TEXT_HOTKEY_SAVE_THAT",
                                               "TEXT_HOTKEY_CLAN_SIGNALS", "TEXT_HOTKEY_CLONE_SKIN", "TEXT_HOTKEY_RECORDING", "TEXT_HOTKEY_REVERSE_STEERING"};
-  int hotkeys = NUM_HOTKEYS + (int)(sizeof(other_hotkeys) / sizeof(other_hotkeys[0]));
+  int hotkeys = touch_controls_keyboard() ? NUM_HOTKEYS + (int)(sizeof(other_hotkeys) / sizeof(other_hotkeys[0])) : 0;
   for (int h = 0; h < hotkeys; h++) {
     const char* text = h < NUM_HOTKEYS ? LocalizeLegacyText(usrs->hotkeys[h].description) : LocalizeText(other_hotkeys[h - NUM_HOTKEYS]);
     if (!search_matches(text, query)) continue;
@@ -1282,7 +1292,8 @@ static void settings_sidebar(user_settings* usrs, float width, float height, boo
         if (settings_page == PAGE_NORMAL + m)
           for (int k = 0; k < MODE_KINDS; k++) items[count++] = (settings_nav_item){mode_kind_names[k], 2, PAGE_NORMAL + m, k};
       }
-      items[count++] = (settings_nav_item){"TEXT_SETTINGS_NAV_HOTKEYS", 0, PAGE_HOTKEYS, -1};
+      // Without a keyboard there are no keys to set (phones, touch_controls.h).
+      if (touch_controls_keyboard()) items[count++] = (settings_nav_item){"TEXT_SETTINGS_NAV_HOTKEYS", 0, PAGE_HOTKEYS, -1};
     }
     // A kind of setting under a mode, or a setting found, is a little lower than the items above it.
     float gap = 6, indent = 22, badge = new_bubble_width(), total = 0;
@@ -1527,6 +1538,8 @@ void ui_settings(tenv* env) {
   ImGuiStyle* style = igGetStyle();
   ImGuiIO* io = igGetIO_Nil();
   game_data* gdata = &usr->gdata;
+  // The keyboard went away (a phone's): its page with it.
+  if (settings_page == PAGE_HOTKEYS && !touch_controls_keyboard()) settings_page = PAGE_GENERAL;
 
   igPushFont(usr->imgui_data.regular_font[usrs->ui_font_size],
              usr->imgui_data.regular_font[usrs->ui_font_size]->LegacySize);
@@ -1576,7 +1589,7 @@ void ui_settings(tenv* env) {
     igPopStyleVar(1); igPopStyleColor(3);
     {ImDrawList* draw = igGetWindowDrawList(); float ax = at.x + sidebar_width - bar * .55f, ay = at.y + bar * .5f, r = bar * .16f;
      ImDrawList_AddTriangleFilled(draw, (ImVec2){ax - r, ay - r * .5f}, (ImVec2){ax + r, ay - r * .5f}, (ImVec2){ax, ay + r * .6f}, 0xffffffff);
-     bool any_new = false; for (int p = 0; p < PAGES; p++) any_new |= settings_section_new(p, 0);
+     bool any_new = false; for (int p = 0; p < PAGES; p++) any_new |= (p != PAGE_HOTKEYS || touch_controls_keyboard()) && settings_section_new(p, 0);
      if (any_new) ui_settings_new_bubble(ax - r - new_bubble_width() - 14, at.y + (bar - igGetFrameHeight()) * .5f, igGetFrameHeight());}
     tour_target("settings.nav");
     if (open) igOpenPopup_Str("##settings_nav_popup", 0);
@@ -1817,9 +1830,11 @@ void ui_settings(tenv* env) {
             setting_row(); setting_label("TEXT_CLASSIC_MINIMAP"); setting_control();
             igCheckbox("##classic minimap", &usrs->classic_minimap);
             if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_CLASSIC_MINIMAP_HINT"));
+            if (general_setting_shown(usrs, "TEXT_ALWAYS_SHOW_HOTKEYS")) {
             setting_row(); setting_label("TEXT_ALWAYS_SHOW_HOTKEYS"); setting_control();
             igCheckbox("##always show hotkeys", &usrs->always_show_hotkeys);
             if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_ALWAYS_SHOW_HOTKEYS_HINT"));
+            }
             setting_row(); setting_label("TEXT_UI_UPDATE_RATE_9F3DCFEC"); setting_control();
             igSetNextItemWidth(-1);
             igSliderInt("##ui update rate", &usrs->ui_update_rate_ms, 250, 2000,
@@ -1906,25 +1921,36 @@ void ui_settings(tenv* env) {
             const char* zooms[TOUCH_ZOOMS]={LocalizeText("TEXT_TOUCH_ZOOM_PINCH"),LocalizeText("TEXT_TOUCH_ZOOM_BUTTONS"),LocalizeText("TEXT_TOUCH_ZOOM_BOTH")};
             igCombo_Str_arr("##touch_zoom",&usrs->touch_zoom,zooms,TOUCH_ZOOMS,-1);
             setting_row();setting_label_keyed("TOUCH_OPACITY",LocalizeText("TEXT_TOUCH_OPACITY"));setting_control();igSetNextItemWidth(-1);
-            igSliderInt("##touch_opacity",&usrs->touch_opacity,20,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);}
+            igSliderInt("##touch_opacity",&usrs->touch_opacity,20,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+            // Where the joystick and the buttons sit, dragged in a window of their own (pc-port/android_touch.c).
+            setting_row();setting_label_keyed("TOUCH_PLACE",LocalizeText("TEXT_TOUCH_PLACE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_PLACE_TIP"));setting_control();
+            if(igButton(LocalizeLabel("TEXT_TOUCH_PLACE_OPEN"),(ImVec2){-1,0}))touch_controls_edit_open(env);
+            // The laser and the crosshair per mode. With no mouse to aim they point a little ahead of the snake.
+            setting_row();setting_label_keyed("TOUCH_LASER",LocalizeText("TEXT_TOUCH_LASER"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_LASER_TIP"));setting_control();
+            igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_NORMAL"),&usrs->touch_laser[0]);igSameLine(0,16);igPushID_Str("laser_assist");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_ASSIST"),&usrs->touch_laser[1]);igPopID();
+            setting_row();setting_label_keyed("TOUCH_CROSSHAIR",LocalizeText("TEXT_TOUCH_CROSSHAIR"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_CROSSHAIR_TIP"));setting_control();
+            igPushID_Str("crosshair_normal");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_NORMAL"),&usrs->modes[0].show_crosshair);igPopID();igSameLine(0,16);igPushID_Str("crosshair_assist");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_ASSIST"),&usrs->modes[1].show_crosshair);igPopID();}
+            touch_controls_editor(env);
 #endif
             // How the Clan Signals menu looks (a later addition, its own New bubble), with a live preview. First under
             // Controls (2026-11-23: it sat under the Clan Signals hotkey before, where nobody found it).
-            {setting_row();setting_label_keyed("SIGNAL_MENU_STYLE",LocalizeText("TEXT_SIGNAL_MENU_STYLE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_SIGNAL_MENU_STYLE_TIP"));
+            if(general_setting_shown(usrs,"TEXT_SIGNAL_MENU_STYLE")){setting_row();setting_label_keyed("SIGNAL_MENU_STYLE",LocalizeText("TEXT_SIGNAL_MENU_STYLE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_SIGNAL_MENU_STYLE_TIP"));
             setting_control();igSetNextItemWidth(-1);const char* styles[SIGNAL_MENU_STYLES]={LocalizeText("TEXT_SIGNAL_STYLE_LIST"),LocalizeText("TEXT_SIGNAL_STYLE_WHEEL"),LocalizeText("TEXT_SIGNAL_STYLE_BAR"),LocalizeText("TEXT_SIGNAL_STYLE_CLASSIC")};
             if(igCombo_Str_arr("##signal_menu_style",&usrs->signal_menu_style,styles,SIGNAL_MENU_STYLES,-1))ui_settings_mark_seen("SIGNAL_MENU_STYLE");
             ImVec2 room;igGetContentRegionAvail(&room);ui_social_signal_menu_preview(usrs->signal_menu_style,room.x);}
             setting_row(); setting_label("TEXT_INSTANT_RESTART_A083EDB4"); setting_control();
             igCheckbox("##instant restart", &usrs->instant_restart);
+            if (general_setting_shown(usrs, "TEXT_RESTART_WITH_RIGHT_CLICK_7D1B957B")) {
             setting_row(); setting_label("TEXT_RESTART_WITH_RIGHT_CLICK_7D1B957B"); setting_control();
             igCheckbox("##restart rc", &usrs->restart_rc);
             setting_row(); setting_label("TEXT_QUIT_WITH_MIDDLE_CLICK_B861D3A5"); setting_control();
             igCheckbox("##quit mc", &usrs->quit_mc);
+            }
             setting_row(); setting_label("TEXT_CURSOR_COLOR"); setting_control();
             igCheckbox("##custom_cursor",&usrs->custom_cursor_color);igSameLine(0,8);igBeginDisabled(!usrs->custom_cursor_color);igSetNextItemWidth(-1);igColorEdit3("##cursor_color",usrs->cursor_color,0);igEndDisabled();
             setting_row(); setting_label("TEXT_CUSTOM_CURSOR"); setting_control();
             igCheckbox("##custom_cursor_enabled",&usrs->use_custom_cursor);igSameLine(0,8);if(igButton(LocalizeLabel("TEXT_CURSOR_SELECT_EDIT"),(ImVec2){-1,0}))cursor_edit_open(usrs);
-            setting_row();setting_label("TEXT_STEERING_ADJUSTMENT");setting_control();steering_adjustment_button();
+            if(general_setting_shown(usrs,"TEXT_STEERING_ADJUSTMENT")){setting_row();setting_label("TEXT_STEERING_ADJUSTMENT");setting_control();steering_adjustment_button();}
             setting_row(); setting_label("TEXT_REVERSE_STEERING"); setting_control();
       // Reverse steering options configure the steering pattern.
       // A developer feature: for everyone without it the button is dimmed, and leads to the window that says

@@ -631,7 +631,9 @@ static void multi_clan_open(unsigned reserved, const char* clan) {
 // The list the [+] opens: each clan (the page's first) with its last games.
 static void multi_clans_popup(void) {
   if (multi_clans_requested) { multi_clans_requested = false; igOpenPopup_Str("##multi_clans", 0); }
-  float em = igGetFontSize(); igSetNextWindowSize((ImVec2){em * 24, 0}, ImGuiCond_Always);
+  // many clans would run off the screen, so the popup scrolls past 85% of it
+  float em = igGetFontSize(); ImGuiViewport* view = igGetMainViewport(); igSetNextWindowSize((ImVec2){em * 24, 0}, ImGuiCond_Always);
+  igSetNextWindowSizeConstraints((ImVec2){em * 24, 0}, (ImVec2){em * 24, view->WorkSize.y * .85f}, NULL, NULL);
   if (!igBeginPopup("##multi_clans", 0)) return; popup_keep_visible();
   ImVec4 muted = {.65f, .7f, .75f, 1};
   centered_heading(LocalizeText("TEXT_MULTI_CLAN_TITLE"), muted);
@@ -648,7 +650,11 @@ static void multi_clans_popup(void) {
     for (int k = 0; k < c->game_count; k++) {
       const reserved_clan_game* g = &c->games[k]; char score[32], span[40], ago[64]; clan_dotted_number(g->score, score, sizeof(score));
       ago_span(now > g->at ? now - g->at : 0, span, sizeof(span)); snprintf(ago, sizeof(ago), LocalizeText("TEXT_TOP_SCORES_AGO"), span);
-      igBulletText("%s  %s", g->name, score); igSameLine(0, 8); igTextColored(muted, "%s  \xc2\xb7  %s", g->server, ago);
+      // server and time on their own line, one line was wider than the popup
+      igBulletText("%s  %s", g->name, score);
+      float indent = igGetTreeNodeToLabelSpacing(); igIndent(indent);
+      igPushStyleColor_Vec4(ImGuiCol_Text, muted); igTextWrapped("%s  \xc2\xb7  %s", g->server, ago); igPopStyleColor(1);
+      igUnindent(indent);
     }
   }
   igSpacing(); if (igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"), (ImVec2){-1, 0})) igCloseCurrentPopup();
@@ -2099,12 +2105,14 @@ static void remove_tracked_popup(void){
   igSameLine(0,-1);if(igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"),(ImVec2){0,0}))igCloseCurrentPopup();
   igEndPopup();
 }
+static void clan_comp_bar(ImVec2 at,float width,float height,float fill,ImVec4 color);
 static void clan_players_table(const social_snapshot* d, const clan_players* list, float height) {
   ImVec4 muted = {.65f, .7f, .75f, 1};
   if (!list->answered) { centered_heading("...", muted); return; }
   if (!list->count) { centered_heading(LocalizeText(list->failed?"TEXT_LEADERBOARD_DATA_UNAVAILABLE_E92C8FF4":"TEXT_TOP_CLANS_NO_PLAYERS"), muted);if(list->failed&&load_more_button())clan_players_more(list); return; }
   static char expanded[64], context[128];
-  float median=list->median;
+  float median=list->median,top=0;
+  for(int i=0;i<list->count;i++)top=fmaxf(top,list->list[i].percent);
   char current[128];snprintf(current,sizeof(current),"%s/%d/%d/%lld",list->key,list->period,list->region,list->day);
   if(strcmp(current,context)){snprintf(context,sizeof(context),"%s",current);expanded[0]=0;}
   ui_social_begin_child("##clan_players",(ImVec2){0,height},0,0);
@@ -2129,6 +2137,9 @@ static void clan_players_table(const social_snapshot* d, const clan_players* lis
     const social_profile* viewer=d->available?social_get_profile(d,d->self_id):NULL;bool developer=viewer&&viewer->community_role>=3&&p->key[0];float remove_room=developer?igGetFrameHeight()+8:0;
     ImVec2 text_size;igCalcTextSize(&text_size,total,NULL,false,-1);float controls=text_size.x+fmaxf(action_width(LocalizeText("WEB_CLAN_EXPAND")),action_width(LocalizeText("WEB_CLAN_COLLAPSE")))+24+remove_room;member_controls_width=controls;member_card_name=shown;member_card_unknown_avatar=!profile;
     bool card_clicked=user_card_base(d,&icon,subtitle,NULL,0);
+    // The share as a bar along the card's foot, against the top contributor so the list reads at a glance.
+    {float h=fmaxf(54,igGetFontSize()*2+18),x0=start.x+54,x1=start.x+room.x-controls-12;
+     if(x1>x0+20&&top>0)clan_comp_bar((ImVec2){x0,start.y+h-5},x1-x0,3,p->percent/top,clan_contribution_color(p->percent,median));}
     // Its [+] sits in the card's name (drawn at 54, 7 from the card's corner).
     bool on_plus=multi&&multi_clan_plus(igGetWindowDrawList(),(ImVec2){start.x+54,start.y+7},p->multi_tag,start.x+room.x-controls);
     if(card_clicked&&on_plus)multi_clan_open(p->reserved,list->key);
@@ -2168,55 +2179,163 @@ static void clan_players_table(const social_snapshot* d, const clan_players* lis
   igEndChild();
   remove_tracked_popup();
 }
+// Stats tiles, in the look of the Clan Member Card (clan_competition.inc, defined further down): a muted name over
+// a bold value in its own colour, the frame in the clan's colour. An insight's tile adds a meter and a rating word.
+static void clan_comp_tile_frame(ImVec2 at,ImVec2 end,ImVec4 accent,bool lit,bool selected);
+static ImVec2 clan_comp_size(const char* text,float scale,bool bold);
+static void clan_comp_text(ImDrawList* draw,ImVec2 at,float scale,bool bold,ImU32 color,const char* text);
+static ImU32 clan_comp_muted(void);
+static ImU32 clan_comp_alpha(ImVec4 color,float alpha);
+static void clan_comp_bar(ImVec2 at,float width,float height,float fill,ImVec4 color);
+static void clan_comp_glyph(ImDrawList* draw,ImVec2 at,float scale,ImU32 color,ImWchar icon);
+// The clan's colour for the tiles; the claimable clan window (clan_info_modern.inc) keeps the board's purple.
+static ImVec4 clan_stats_accent = {.79f, .64f, 1, 1};
+// 50000/100000/300000 while a tier tile is picked: the right column lists those games' players instead of the tracked
+// ones. Came later than the Stats section, so it has its own CLAN_STATS_TIER_LIST bubble.
+static int clan_stats_tier;
+typedef struct { ImVec2 origin; float w, h, gap; int cols; } clan_tile_grid;
+// As many columns as fit tiles of min_width, then evened out (6 tiles on 4 columns become two rows of 3).
+static clan_tile_grid clan_tile_grid_begin(int count, float min_width, float height) {
+  ImVec2 at, room; igGetCursorScreenPos(&at); igGetContentRegionAvail(&room); float gap = 8;
+  int cols = (int) ((room.x + gap) / (min_width + gap)); if (cols < 1) cols = 1; if (cols > count) cols = count;
+  int rows = (count + cols - 1) / cols; cols = (count + rows - 1) / rows;
+  return (clan_tile_grid){at, (room.x - gap * (cols - 1)) / cols, height, gap, cols};
+}
+static ImVec2 clan_tile_at(const clan_tile_grid* g, int i) { return (ImVec2){g->origin.x + (i % g->cols) * (g->w + g->gap), g->origin.y + (i / g->cols) * (g->h + g->gap)}; }
+static void clan_tile_grid_end(const clan_tile_grid* g, int count) { int rows = (count + g->cols - 1) / g->cols; igSetCursorScreenPos((ImVec2){g->origin.x, g->origin.y + rows * (g->h + g->gap) - g->gap}); igDummy((ImVec2){0, 6}); }
+static float clan_tile_height(bool meter) { float font = igGetFontSize(); return font * 2.4f + 26 + (meter ? 12 : 0); }
+// One tile; level 1..4 (red..green) draws the meter and its word, 0 none. Returns hovered, for tooltips and clicks.
+static bool clan_stat_tile(ImVec2 at, ImVec2 size, ImWchar icon, const char* name, const char* value, ImVec4 color, int level) {
+  ImDrawList* draw = igGetWindowDrawList(); ImVec2 end = {at.x + size.x, at.y + size.y};
+  igSetCursorScreenPos(at); igDummy(size); bool hovered = igIsItemHovered(0);
+  clan_comp_tile_frame(at, end, clan_stats_accent, hovered, false);
+  float pad = 12, font = igGetFontSize();
+  if (icon) clan_comp_glyph(draw, (ImVec2){end.x - pad - font, at.y + pad}, 1, igColorConvertFloat4ToU32((ImVec4){clan_stats_accent.x, clan_stats_accent.y, clan_stats_accent.z, .8f}), icon);
+  // long names (Insight, other languages) shrink a bit, then end in "..." with the whole name on hover
+  float name_room = size.x - pad * 2 - (icon ? font + 4 : 0), name_scale = .86f, name_wide = clan_comp_size(name, 1, false).x;
+  if (name_wide * name_scale > name_room) name_scale = fmaxf(.72f, name_room / fmaxf(1, name_wide));
+  char short_name[160]; const char* shown = name;
+  if (name_wide * name_scale > name_room) {
+    size_t len = strlen(name); if (len > sizeof(short_name) - 4) len = sizeof(short_name) - 4;
+    float dots = clan_comp_size("...", name_scale, false).x;
+    while (len > 0) {
+      while (len > 0 && (name[len] & 0xC0) == 0x80) len--; // stay on a UTF-8 boundary
+      memcpy(short_name, name, len); short_name[len] = 0;
+      if (clan_comp_size(short_name, name_scale, false).x + dots <= name_room) break;
+      len--;
+    }
+    while (len > 0 && name[len - 1] == ' ') len--;
+    memcpy(short_name, name, len); memcpy(short_name + len, "...", 4); shown = short_name;
+  }
+  ImDrawList_PushClipRect(draw, at, (ImVec2){end.x - pad - (icon ? font + 4 : 0), end.y}, true);
+  clan_comp_text(draw, (ImVec2){at.x + pad, at.y + pad + (.86f - name_scale) * font * .5f}, name_scale, false, clan_comp_muted(), shown);
+  ImDrawList_PopClipRect(draw);
+  if (hovered && shown != name) igSetTooltip("%s", name); // callers' own tooltips come later and win
+  // big numbers shrink to fit narrow tiles instead of being cut
+  float scale = 1.45f, wide = clan_comp_size(value, 1, true).x; if (wide * scale > size.x - pad * 2) scale = fmaxf(.9f, (size.x - pad * 2) / fmaxf(1, wide));
+  ImDrawList_PushClipRect(draw, at, (ImVec2){end.x - 4, end.y}, true);
+  clan_comp_text(draw, (ImVec2){at.x + pad, at.y + pad + font + 2}, scale, true, igColorConvertFloat4ToU32(color), value);
+  if (level > 0) {
+    static const char* words[4] = {"TEXT_CLAN_INSIGHT_WEAK", "TEXT_CLAN_INSIGHT_FAIR", "TEXT_CLAN_INSIGHT_GOOD", "TEXT_CLAN_INSIGHT_STRONG"};
+    const char* word = LocalizeText(words[level - 1]); ImVec2 ws = clan_comp_size(word, .8f, false);
+    clan_comp_text(draw, (ImVec2){end.x - pad - ws.x, end.y - pad - ws.y + 2}, .8f, false, igColorConvertFloat4ToU32(color), word);
+    clan_comp_bar((ImVec2){at.x + pad, end.y - pad - 4}, fmaxf(10, size.x - pad * 3 - ws.x), 5, level / 4.f, color);
+  }
+  ImDrawList_PopClipRect(draw);
+  return hovered;
+}
 // Insight: the period's average daily points, the average player's share of the clan's score, how long a player
-// plays on a day they play and how long a game lasts, each value coloured from weak (red) to strong (green).
+// plays on a day they play and how long a game lasts, each rated from weak (red) to strong (green).
 static void insight_time(double seconds, char* out, size_t size) { long long n = (long long) (seconds + .5); if (n >= 3600) snprintf(out, size, "%lldh %02lldm", n / 3600, n % 3600 / 60); else snprintf(out, size, "%lldm %02llds", n / 60, n % 60); }
-static ImVec4 insight_color(double value, double red, double orange, double yellow) { return value < red ? flag_red : value < orange ? flag_orange : value < yellow ? (ImVec4){1, .86f, .25f, 1} : flag_green; }
+static int insight_level(double value, double red, double orange, double yellow) { return value < red ? 1 : value < orange ? 2 : value < yellow ? 3 : 4; }
+static ImVec4 insight_level_color(int level) { return level == 1 ? flag_red : level == 2 ? flag_orange : level == 3 ? (ImVec4){1, .86f, .25f, 1} : flag_green; }
 static void clan_insights_section(const char* key, int period) {
   const clan_insights* in = clan_insights_want(key, period, service.session.token);
   igSeparatorText(LocalizeText("TEXT_CLAN_INSIGHT"));
-  if (!in->answered) { igTextDisabled("%s", LocalizeText("TEXT_UPDATING_0A4E0B71")); return; }
-  if (in->refused) { igPushTextWrapPos(0); igTextDisabled("%s", LocalizeText("TEXT_CLAN_INSIGHT_PRIVATE")); igPopTextWrapPos(); return; }
-  if (in->failed) { igTextDisabled("%s", LocalizeText("TEXT_LEADERBOARD_DATA_UNAVAILABLE_E92C8FF4")); return; }
-  if (igBeginTable("##clan_insight", 2, ImGuiTableFlags_SizingStretchProp, (ImVec2){0, 0}, 0)) {
-    char value[48];
-    clan_dotted_number((long long)(in->daily_points + .5), value, sizeof(value)); flags_row(LocalizeText("TEXT_CLAN_INSIGHT_DAILY"), value, insight_color(in->daily_points, 20000, 50000, 100000));
-    if (in->players) { snprintf(value, sizeof(value), "%.1f%%", in->contribution);
-      // One player carrying the clan (a large share each) is weaker than many playing.
-      flags_row(LocalizeText("TEXT_CLAN_INSIGHT_SHARE"), value, in->contribution > 60 ? flag_red : in->contribution > 35 ? flag_orange : in->contribution > 20 ? (ImVec4){1, .86f, .25f, 1} : flag_green); }
-    if (in->play_per_day > 0) { insight_time(in->play_per_day, value, sizeof(value)); flags_row(LocalizeText("TEXT_CLAN_INSIGHT_PLAY"), value, insight_color(in->play_per_day, 1800, 3600, 7200)); }
-    if (in->game_length > 0) { insight_time(in->game_length, value, sizeof(value)); flags_row(LocalizeText("TEXT_CLAN_INSIGHT_GAME"), value, insight_color(in->game_length, 300, 600, 1200)); }
-    snprintf(value, sizeof(value), "%d | %d", in->players, in->games); flags_row(LocalizeText("TEXT_CLAN_INSIGHT_COUNTS"), value, flag_plain);
-    // Of its games of 10k or more, those tagged [BOTTED] or [RIVALLESS] and not approved.
-    if (in->infraction_games) { snprintf(value, sizeof(value), "%.1f%%", in->infractions);
-      flags_row(LocalizeText("TEXT_CLAN_INSIGHT_INFRACTIONS"), value, in->infractions >= 25 ? flag_red : in->infractions >= 10 ? flag_orange : in->infractions > 0 ? (ImVec4){1, .86f, .25f, 1} : flag_green);
-      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_CLAN_INSIGHT_INFRACTIONS_HINT")); }
-    igEndTable();
+  ImVec4 muted = igGetStyle()->Colors[ImGuiCol_TextDisabled];
+  if (!in->answered) { centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"), muted); return; }
+  if (in->refused) { centered_heading(LocalizeText("TEXT_CLAN_INSIGHT_PRIVATE"), muted); return; }
+  if (in->failed) { centered_heading(LocalizeText("TEXT_LEADERBOARD_DATA_UNAVAILABLE_E92C8FF4"), muted); return; }
+  struct { const char* name; char value[48]; int level; const char* hint; } tiles[6]; int n = 0;
+  tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_DAILY"); clan_dotted_number((long long) (in->daily_points + .5), tiles[n].value, sizeof(tiles[n].value)); tiles[n].level = insight_level(in->daily_points, 20000, 50000, 100000); tiles[n++].hint = NULL;
+  // One player carrying the clan (a large share each) is weaker than many playing.
+  if (in->players) { tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_SHARE"); snprintf(tiles[n].value, sizeof(tiles[n].value), "%.1f%%", in->contribution); tiles[n].level = in->contribution > 60 ? 1 : in->contribution > 35 ? 2 : in->contribution > 20 ? 3 : 4; tiles[n++].hint = NULL; }
+  if (in->play_per_day > 0) { tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_PLAY"); insight_time(in->play_per_day, tiles[n].value, sizeof(tiles[n].value)); tiles[n].level = insight_level(in->play_per_day, 1800, 3600, 7200); tiles[n++].hint = NULL; }
+  if (in->game_length > 0) { tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_GAME"); insight_time(in->game_length, tiles[n].value, sizeof(tiles[n].value)); tiles[n].level = insight_level(in->game_length, 300, 600, 1200); tiles[n++].hint = NULL; }
+  tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_COUNTS"); snprintf(tiles[n].value, sizeof(tiles[n].value), "%d | %d", in->players, in->games); tiles[n].level = 0; tiles[n++].hint = NULL;
+  // Of its games of 10k or more, those tagged [BOTTED] or [RIVALLESS] and not approved.
+  if (in->infraction_games) { tiles[n].name = LocalizeText("TEXT_CLAN_INSIGHT_INFRACTIONS"); snprintf(tiles[n].value, sizeof(tiles[n].value), "%.1f%%", in->infractions); tiles[n].level = in->infractions >= 25 ? 1 : in->infractions >= 10 ? 2 : in->infractions > 0 ? 3 : 4; tiles[n++].hint = LocalizeText("TEXT_CLAN_INSIGHT_INFRACTIONS_HINT"); }
+  clan_tile_grid g = clan_tile_grid_begin(n, igGetFontSize() * 11, clan_tile_height(true));
+  for (int i = 0; i < n; i++) {
+    igPushID_Int(i);
+    ImVec4 color = tiles[i].level ? insight_level_color(tiles[i].level) : igGetStyle()->Colors[ImGuiCol_Text];
+    if (clan_stat_tile(clan_tile_at(&g, i), (ImVec2){g.w, g.h}, 0, tiles[i].name, tiles[i].value, color, tiles[i].level)) { igSetTooltip("%s", tiles[i].hint ? tiles[i].hint : tiles[i].name); if (igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) clan_stats_tier = 0; }
+    igPopID();
   }
-  if (!in->revealed) igTextDisabled("%s", LocalizeText("TEXT_CLAN_INSIGHT_MEMBERS_ONLY"));
+  clan_tile_grid_end(&g, n);
+  if (!in->revealed) centered_heading(LocalizeText("TEXT_CLAN_INSIGHT_MEMBERS_ONLY"), muted);
 }
-// The clan dashboard's Top Clans tab: the numbers of the period chosen, the MVP and the players Top Clans tracked.
+// The clan's Stats section: the numbers of the period chosen as tiles (total, rank and MVP first), Insight, and the
+// players Top Clans tracked. Wide enough, the players fill a column of their own at full height, so the page
+// itself does not scroll.
 static void clan_mvp_link(const social_snapshot* d, const clan_board_entry* e, bool centered);
 static int clan_tracked_period=2;
-static void clan_top_clans_section(const social_snapshot* d, const social_team* team) {
-  char key[12]; snprintf(key, sizeof(key), "t%u", (unsigned)team->id);
+// Stats works on a board key: "t<id>" for a Vlither-Social clan, a claimable clan's own key otherwise.
+// clan_stats_fallback: the entry to show when the key is not on the loaded board (a claimable clan opened from
+// another period or region), so its page is never empty.
+static const clan_board_entry* clan_stats_fallback;
+static const clan_board_entry* clan_stats_entry(const char* key, int* rank) {
   const clan_board* b = clan_board_want(1, clan_tracked_period, 0, 0);
-  const clan_board_entry* e = NULL; int rank = 0;
-  for (int i = 0; i < b->count; i++) if (!strcmp(b->entries[i].key, key)) { e = &b->entries[i]; rank = i + 1; }
-  // On its own tab: the period first, as it chooses both these numbers and the tracked players below.
-  igSpacing(); clan_period_buttons(&clan_tracked_period); igSpacing();
-  if (igBeginTable("##clan_top_stats", 2, ImGuiTableFlags_SizingStretchProp, (ImVec2){0, 0}, 0)) {
-    igTableSetupColumn("##label",ImGuiTableColumnFlags_WidthStretch,1,0);igTableSetupColumn("##value",ImGuiTableColumnFlags_WidthStretch,1,0);
-    const char* labels[7] = {LocalizeText("TEXT_TOP_CLANS_TODAY_SCORE"), LocalizeText("TEXT_TOP_CLANS_POINTS"), LocalizeText("TEXT_TOP_CLANS_TRACKED"), LocalizeText("TEXT_CLAN_PERIOD_RANK"), "50k+", "100k+", "300k+"};
-    char values[7][24]; snprintf(values[0], 24, "%lld", e ? e->today_score : 0); snprintf(values[1], 24, "%d", e ? e->points : 0); snprintf(values[2], 24, "%d", e ? e->players : 0); if (rank) snprintf(values[3], 24, "#%d", rank); else snprintf(values[3], 24, "-");
-    snprintf(values[4], 24, "%d", e ? e->score_50k : 0); snprintf(values[5], 24, "%d", e ? e->score_100k : 0); snprintf(values[6], 24, "%d", e ? e->score_300k : 0);
-    clan_dotted_number(e?e->today_score:0,values[0],sizeof(values[0]));
-    const char* icons[7]={"\ue99e","\ue99e","\ue971","\ue99e","\ue99e","\ue99e","\ue99e"};
-    ImVec4 tiers[3]={{.8f,.5f,.3f,1},{.78f,.81f,.85f,1},{.4f,.82f,1,1}};
-    // Above Today's Score: everything its games made, all time.
-    {char total[32];long long all=e?e->total_score:0;clan_dotted_number(all,total,sizeof(total));igTableNextRow(0,0);igTableSetColumnIndex(0);igTextDisabled("%s %s","\ue99e",LocalizeText("TEXT_TOP_CLANS_TOTAL_SCORE"));igTableSetColumnIndex(1);igPushStyleColor_Vec4(ImGuiCol_Text,clan_score_color(all));profile_value(total);igPopStyleColor(1);}
-    for(int k=0;k<7;k++){igTableNextRow(0,0);igTableSetColumnIndex(0);if(k>=4)igTextColored(tiers[k-4],"%s %s",icons[k],labels[k]);else igTextDisabled("%s %s",icons[k],labels[k]);igTableSetColumnIndex(1);if(k==0||k>=4)igPushStyleColor_Vec4(ImGuiCol_Text,k==0?clan_score_color(e?e->today_score:0):tiers[k-4]);profile_value(values[k]);if(k==0||k>=4)igPopStyleColor(1);if(k==1&&e)clan_points_hover(e);}
-    igEndTable();
+  for (int i = 0; i < b->count; i++) if (!strcmp(b->entries[i].key, key)) { if (rank) *rank = i + 1; return &b->entries[i]; }
+  if (rank) *rank = 0;
+  return clan_stats_fallback && !strcmp(clan_stats_fallback->key, key) ? clan_stats_fallback : NULL;
+}
+static void clan_top_clans_section(const social_snapshot* d, const char* key) {
+  int rank = 0; const clan_board_entry* e = clan_stats_entry(key, &rank);
+  ImVec4 ink = igGetStyle()->Colors[ImGuiCol_Text];
+  // Hero row: everything its games made, its place on the board and the MVP.
+  {
+    // the MVP's name (badges make it taller) and score need more room than one number: measured last frame
+    static float mvp_height;
+    clan_tile_grid g = clan_tile_grid_begin(3, igGetFontSize() * 7, fmaxf(clan_tile_height(false), igGetFontSize() + 30 + mvp_height));
+    char total[32], place[16]; long long all = e ? e->total_score : 0; clan_dotted_number(all, total, sizeof(total));
+    if (rank) snprintf(place, sizeof(place), "#%d", rank); else snprintf(place, sizeof(place), "-");
+    if (clan_stat_tile(clan_tile_at(&g, 0), (ImVec2){g.w, g.h}, 0xe99e, LocalizeText("TEXT_TOP_CLANS_TOTAL_SCORE"), total, clan_score_color(all), 0) && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) clan_stats_tier = 0;
+    ImVec4 podium[3] = {{1, .82f, .3f, 1}, {.78f, .81f, .85f, 1}, {.8f, .5f, .3f, 1}};
+    if (clan_stat_tile(clan_tile_at(&g, 1), (ImVec2){g.w, g.h}, 0xe9d9, LocalizeText("TEXT_CLAN_PERIOD_RANK"), place, rank >= 1 && rank <= 3 ? podium[rank - 1] : ink, 0) && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) clan_stats_tier = 0;
+    // The MVP's tile holds a link, so its frame is drawn without taking the clicks.
+    ImVec2 at = clan_tile_at(&g, 2), end = {at.x + g.w, at.y + g.h}; float pad = 12;
+    clan_comp_tile_frame(at, end, clan_stats_accent, false, false);
+    clan_comp_text(igGetWindowDrawList(), (ImVec2){at.x + pad, at.y + pad}, .86f, false, clan_comp_muted(), "MVP \xF0\x9F\x91\x91");
+    igSetCursorScreenPos((ImVec2){at.x + pad, at.y + pad + igGetFontSize() + 6});
+    igPushClipRect((ImVec2){at.x, at.y}, (ImVec2){end.x - 4, end.y}, true);
+    if (e && e->mvp_name[0]) { igBeginGroup(); clan_mvp_link(d, e, false); igEndGroup(); ImVec2 used; igGetItemRectSize(&used); mvp_height = used.y; } else igTextDisabled("-");
+    igPopClipRect();
+    clan_tile_grid_end(&g, 3);
+  }
+  {
+    const char* names[6] = {LocalizeText("TEXT_TOP_CLANS_TODAY_SCORE"), LocalizeText("TEXT_TOP_CLANS_POINTS"), LocalizeText("TEXT_TOP_CLANS_TRACKED"), "50k+", "100k+", "300k+"};
+    char values[6][32]; clan_dotted_number(e ? e->today_score : 0, values[0], sizeof(values[0]));
+    clan_dotted_number(e ? e->points : 0, values[1], sizeof(values[1])); clan_dotted_number(e ? e->players : 0, values[2], sizeof(values[2]));
+    snprintf(values[3], 32, "%d", e ? e->score_50k : 0); snprintf(values[4], 32, "%d", e ? e->score_100k : 0); snprintf(values[5], 32, "%d", e ? e->score_300k : 0);
+    ImVec4 colors[6] = {clan_score_color(e ? e->today_score : 0), ink, ink, {.8f, .5f, .3f, 1}, {.78f, .81f, .85f, 1}, {.4f, .82f, 1, 1}};
+    ImWchar icons[6] = {0xe99e, 0xe99e, 0xe971, 0, 0, 0};
+    clan_tile_grid g = clan_tile_grid_begin(6, igGetFontSize() * 7.5f, clan_tile_height(false));
+    for (int k = 0; k < 6; k++) {
+      igPushID_Int(k);
+      static const int tiers[6] = {0, 0, 0, 50000, 100000, 300000};
+      ImVec2 at = clan_tile_at(&g, k);
+      bool hovered = clan_stat_tile(at, (ImVec2){g.w, g.h}, icons[k], names[k], values[k], colors[k], 0);
+      bool bubble = false;
+      if (k == 3 && !ui_settings_seen("CLAN_STATS_TIER_LIST")) { ui_settings_new_bubble_for(at.x + g.w - ui_settings_new_bubble_width() - 8, at.y + 6, igGetFontSize(), "CLAN_STATS_TIER_LIST"); bubble = ui_settings_new_bubble_clicked(); }
+      if (tiers[k] && clan_stats_tier == tiers[k]) ImDrawList_AddRect(igGetWindowDrawList(), at, (ImVec2){at.x + g.w, at.y + g.h}, clan_comp_alpha(social_theme.highlight, .95f), 9, 0, 2);
+      // a tier tile shows its list on the right, clicking it again (or any other tile) brings the players back
+      if (hovered && !bubble && igIsMouseClicked_Bool(ImGuiMouseButton_Left, false)) clan_stats_tier = clan_stats_tier == tiers[k] ? 0 : tiers[k];
+      if (k == 1 && e) clan_points_hover(e);
+      else if (hovered && k >= 3) { igSetMouseCursor(ImGuiMouseCursor_Hand); igSetTooltip("%s\n%s", LocalizeText("TEXT_CLAN_STATS_TIER_TIP"), LocalizeText(clan_stats_tier == tiers[k] ? "TEXT_CLAN_STATS_TIER_BACK" : "TEXT_CLAN_STATS_TIER_CLICK")); }
+      igPopID();
+    }
+    clan_tile_grid_end(&g, 6);
   }
   clan_points_popup();
   clan_insights_section(key, clan_tracked_period);
@@ -2224,23 +2343,89 @@ static void clan_top_clans_section(const social_snapshot* d, const social_team* 
   if (e && e->invalid > 0) { igSpacing(); igSeparator(); igSpacing(); }
   clan_invalid_section(d, key, e ? e->invalid : 0, e ? e->invalid_points : 0, e ? e->invalid_share : 0, clan_tracked_period, 0, 0);
 }
-static void clan_tracked_players_section(const social_snapshot* d, const social_team* team) {
-  char key[12]; snprintf(key, sizeof(key), "t%u", (unsigned)team->id);
-  const clan_board* b = clan_board_want(1, clan_tracked_period, 0, 0);
-  const clan_board_entry* e = NULL;
-  for(int i=0;i<b->count;i++)if(!strcmp(b->entries[i].key,key))e=&b->entries[i];
-  // The MVP in the middle (its width as the last frame measured it).
-  if (e && e->mvp_name[0]) {
-    igSeparatorText("MVP \xF0\x9F\x91\x91");
-    static float mvp_width; ImVec2 room; igGetContentRegionAvail(&room);
-    igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - mvp_width) * .5f));
-    igBeginGroup(); clan_mvp_link(d, e, false); igEndGroup();
-    ImVec2 low, high; igGetItemRectMin(&low); igGetItemRectMax(&high); mvp_width = high.x - low.x;
+// The players of a clan with games of mark or more in the time, each opening into those games. Shared by the
+// claimable clan page (clan_info_modern.inc) and Stats, where the 50k+/100k+/300k+ tiles open it. height 0: the rest.
+static void clan_milestone_list(const social_snapshot* d,const char* id,const char* key,int period,int region,long long day,int mark,float height){
+ const clan_players* list=clan_milestone_players_want(key,period,region,day,mark);
+ static char expanded[64],context[128];char current[128];snprintf(current,sizeof(current),"%s/%d/%d/%lld/%d",key,period,region,day,mark);
+ if(strcmp(current,context)){snprintf(context,sizeof(context),"%s",current);expanded[0]=0;}
+ ui_social_begin_child(id,(ImVec2){0,height},0,0);
+ ImVec4 muted={.65f,.7f,.75f,1};
+ if(!list->answered)centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"),muted);
+ else if(!list->count)centered_heading(LocalizeText("TEXT_PERMANENT_GAMES_NONE"),muted);
+ else{
+  char count[96];snprintf(count,sizeof(count),LocalizeText("TEXT_CLAN_MILESTONE_PLAYERS"),mark,list->total);igTextUnformatted(count,NULL);igSpacing();
+  for(int i=0;i<list->count;i++){
+   const clan_player* p=&list->list[i];bool open=!strcmp(expanded,p->key);igPushID_Str(p->key);
+   const social_profile* profile=p->account?social_get_profile(d,p->account):NULL;
+   const char* shown=p->reserved&&p->reserved_name[0]?p->reserved_name:profile?profile->name:p->name;
+   igPushStyleVar_Vec2(ImGuiStyleVar_CellPadding,(ImVec2){10,7});
+   if(igBeginTable("##milestone_player",3,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_PadOuterX,(ImVec2){0,0},0)){
+    igTableSetupColumn("##expand",ImGuiTableColumnFlags_WidthFixed,igGetFrameHeight(),0);igTableSetupColumn("##player",ImGuiTableColumnFlags_WidthStretch,1,0);igTableSetupColumn("##summary",ImGuiTableColumnFlags_WidthFixed,igGetFontSize()*11,0);
+    igTableNextRow(0,igGetTextLineHeight()*2+14);igTableSetBgColor(ImGuiTableBgTarget_RowBg0,(i&1)?0x0cffffff:0x13000000,-1);igTableSetColumnIndex(0);
+    igBeginDisabled(p->other);if(igSmallButton(open?"-##expand":"+##expand")){snprintf(expanded,sizeof(expanded),"%s",open?"":p->key);open=!open;}igEndDisabled();
+    igTableSetColumnIndex(1);
+    if(igSelectable_Bool(shown,false,0,(ImVec2){0,igGetTextLineHeight()})&&!p->other){
+     if(p->account){social_open=true;open_profile(p->account);}
+     else{memset(&unclaimed_entry,0,sizeof(unclaimed_entry));unclaimed_entry.reserved=p->reserved;snprintf(unclaimed_entry.name,sizeof(unclaimed_entry.name),"%s",p->name);unclaimed_requested=true;}
+    }
+    if(igIsItemHovered(0))igSetMouseCursor(ImGuiMouseCursor_Hand);
+    if(p->account&&p->handle[0])igTextDisabled("@%s",p->handle);else igTextDisabled("%s",LocalizeText(p->reserved?"TEXT_TOP_SCORES_UNCLAIMED":"TEXT_TOP_SCORES_UNREGISTERED"));
+    igTableSetColumnIndex(2);igText(LocalizeText("TEXT_CLAN_MILESTONE_COUNT"),p->games);char best[32];clan_dotted_number(p->best,best,sizeof(best));igTextColored(clan_score_color(p->best),"%s",best);igEndTable();
+   }
+   igPopStyleVar(1);
+   if(open){
+    const clan_contributions* detail=clan_milestone_games_want(list,p->key,mark);
+    if(!detail->answered)centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"),muted);
+    else{static score_tree_row rows[CLAN_CONTRIBUTIONS_MAX];for(int k=0;k<detail->count;k++)rows[k]=(score_tree_row){detail->games[k].name,detail->games[k].score,detail->games[k].at,detail->games[k].flagged?&detail->games[k].flags:NULL};ImVec2 at;igGetCursorScreenPos(&at);score_tree(d,rows,detail->count,at.x+20,at.y,p->account,p->reserved,true,false,false);if(detail->refreshing)igTextDisabled("...");else if(detail->count<detail->total&&detail->count<CLAN_CONTRIBUTIONS_MAX&&load_more_button())clan_contributions_more();}
+    igSpacing();
+   }
+   igPopID();
   }
-  igSeparatorText(LocalizeText("TEXT_TOP_CLANS_TRACKED_PLAYERS"));
-  clan_players_table(d, clan_players_want(1, key, clan_tracked_period, 0, 0), 360);
+ }
+ if(list->refreshing)centered_heading("...",muted);else if((list->next_offset<list->total||list->failed)&&load_more_button())clan_players_more(list);
+ igEndChild();
+}
+static void clan_tracked_players_section(const social_snapshot* d, const char* key, float height) {
+  const clan_board_entry* e = clan_stats_entry(key, NULL);
+  char heading[96]; snprintf(heading, sizeof(heading), "%s (%d)", LocalizeText("TEXT_TOP_CLANS_TRACKED_PLAYERS"), e ? e->players : 0);
+  float top = igGetCursorPosY();
+  if (clan_stats_tier) {
+    ui_settings_mark_seen("CLAN_STATS_TIER_LIST");
+    int games = !e ? 0 : clan_stats_tier == 50000 ? e->score_50k : clan_stats_tier == 100000 ? e->score_100k : e->score_300k;
+    snprintf(heading, sizeof(heading), "%dk+ (%d)", clan_stats_tier / 1000, games);
+    igSeparatorText(heading);
+    clan_milestone_list(d, "##clan_stats_tier_list", key, clan_tracked_period, 0, 0, clan_stats_tier, fmaxf(igGetFontSize() * 12, height - (igGetCursorPosY() - top)));
+    unclaimed_popup(d);
+    return;
+  }
+  igSeparatorText(heading);
+  clan_players_table(d, clan_players_want(1, key, clan_tracked_period, 0, 0), fmaxf(igGetFontSize() * 12, height - (igGetCursorPosY() - top)));
   unclaimed_popup(d);
   score_flags_popup(d);
+}
+static void clan_stats_view_key(const social_snapshot* d, const char* key, ImVec4 accent) {
+  clan_stats_accent = accent;
+  igSpacing(); clan_period_buttons(&clan_tracked_period); igSpacing();
+  ImVec2 room; igGetContentRegionAvail(&room); float em = igGetFontSize();
+  if (room.x >= em * 50) {
+    // Summary on the left (its own scroll when short of room), the players on the right at full height.
+    float height = fmaxf(room.y - 4, em * 22), left = fmaxf(em * 23, (room.x - 12) * .48f);
+    ui_social_begin_child("##clan_stats_summary", (ImVec2){left, height}, 0, 0);
+    clan_top_clans_section(d, key);
+    igEndChild();
+    igSameLine(0, 12);
+    igBeginGroup(); clan_tracked_players_section(d, key, height); igEndGroup();
+  } else {
+    clan_top_clans_section(d, key);
+    igSpacing();
+    clan_tracked_players_section(d, key, fmaxf(em * 26, room.y * .8f));
+  }
+  clan_stats_accent = (ImVec4){.79f, .64f, 1, 1};
+}
+static void clan_stats_view(const social_snapshot* d, const social_team* team) {
+  char key[12]; snprintf(key, sizeof(key), "t%u", (unsigned)team->id);
+  clan_stats_view_key(d, key, clan_tag_color(team));
 }
 // Tag inputs side by side, in capitals, letters and digits only: the first required when first is set.
 static int clan_board_tag_filter(ImGuiInputTextCallbackData* data) { ImWchar c = data->EventChar; if (c >= 'a' && c <= 'z') data->EventChar = c - 32; else if (!(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')) return 1; return 0; }
@@ -2343,7 +2528,7 @@ static void clan_info_popup_classic(const social_snapshot* d, int period, int re
   if (igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"), (ImVec2){-1, 0})) igCloseCurrentPopup();
   igEndPopup();
 }
-#include "clan_info_modern.inc"
+static void clan_info_popup(const social_snapshot* d,int period,int region,long long day); // clan_info_modern.inc, after the clan page
 #include "clan_leagues_ui.inc"
 // Developers: a claimable clan assigned at once to a Vlither-Social clan (backend clan_twins.go, action 217): its
 // games and tags become the clan's, and the clan's owner and admins are told. The twin it is paused for comes first.

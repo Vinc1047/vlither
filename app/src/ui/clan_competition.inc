@@ -22,6 +22,14 @@ static struct {
   clan_comp_activity matches[CLAN_COMP_MATCHES], moments[CLAN_COMP_MOMENTS];
 } clan_comp;
 
+// The Members list's claimable accounts (the clan's unclaimed players), fetched apart from the card, kept a minute.
+static struct {
+  social_id team, viewer;
+  int64_t at;
+  int count;
+  clan_comp_player rows[CLAN_COMP_ROWS];
+} clan_claimables;
+
 static const char* const clan_comp_names[]={
   "TEXT_CLAN_COMP_CHAMPION","TEXT_CLAN_COMP_MASS","TEXT_CLAN_COMP_MACHINE",
   "TEXT_CLAN_COMP_REGULAR","TEXT_CLAN_COMP_ON_FIRE","TEXT_CLAN_COMP_CONSISTENCY"
@@ -149,8 +157,37 @@ static void clan_comp_poll(void){
   if(social_remote_address(&service,path,url,sizeof(url)))clan_comp_job=social_https_begin(url,service.session.token,NULL);
   if(!clan_comp_job)clan_comp.loaded=clan_comp.failed=true;
 }
+
+static social_https_job* clan_claimables_job;
+static social_id clan_claimables_job_team;
+
+static void clan_claimables_poll(social_id team){
+  social_https_job* job=clan_claimables_job;
+  if(job&&InterlockedCompareExchange(&job->done,0,0)){
+    clan_claimables_job=NULL;
+    // an older backend sends no claimable list: nothing shown then
+    if(job->status==200&&clan_claimables_job_team==clan_claimables.team&&clan_claimables.viewer==service.session.user_id){
+      struct mg_str json=mg_str_n(job->response?job->response:"",job->length);
+      clan_claimables.count=clan_comp_read_list(json,"claimable",clan_claimables.rows);
+    }
+    social_https_release(job);
+  }
+  if(clan_claimables.team!=team||clan_claimables.viewer!=service.session.user_id){
+    memset(&clan_claimables,0,sizeof(clan_claimables));
+    clan_claimables.team=team;
+    clan_claimables.viewer=service.session.user_id;
+  }
+  int64_t now=(int64_t)time(NULL);
+  if(clan_claimables_job||now-clan_claimables.at<60)return;
+  clan_claimables.at=now;
+  char path[96],url[512];
+  snprintf(path,sizeof(path),"/v1/clan-competition?team=%u",team);
+  clan_claimables_job_team=team;
+  if(social_remote_address(&service,path,url,sizeof(url)))clan_claimables_job=social_https_begin(url,service.session.token,NULL);
+}
 #else
 static void clan_comp_poll(void){clan_comp.loaded=clan_comp.failed=true;}
+static void clan_claimables_poll(social_id team){(void)team;}
 #endif
 
 static void clan_comp_open_player(social_id team,const char* key){
@@ -657,6 +694,34 @@ static void clan_comp_activity_panel(void){
   profile_card_end();
 }
 
+// Members: the clan's claimable accounts between Online and Offline. A card opens the Clan Member Card; what they
+// earn there moves to the account that claims them. Added after the Members list, so with its own New bubble.
+static void clan_claimable_cards(const social_snapshot* d,social_id clan){
+  clan_claimables_poll(clan);
+  if(clan_claimables.team!=clan||!clan_claimables.count)return;
+  const char* heading=LocalizeText("TEXT_CLAN_CLAIMABLE_SECTION");
+  igSeparatorText(heading);
+  if(!ui_settings_seen("CLAN_CLAIMABLE_MEMBERS")){
+    ImVec2 lo,hi,size;igGetItemRectMin(&lo);igGetItemRectMax(&hi);igCalcTextSize(&size,heading,NULL,true,-1);
+    ui_settings_new_bubble_for(lo.x+igGetStyle()->SeparatorTextPadding.x+size.x+8,lo.y,hi.y-lo.y,"CLAN_CLAIMABLE_MEMBERS");
+  }
+  for(int i=0;i<clan_claimables.count;i++){
+    const clan_comp_player* p=&clan_claimables.rows[i];
+    // drawn as a member's card, with the unclaimed avatar (as the tracked players of reserved_ui.inc)
+    social_profile icon={0};
+    snprintf(icon.name,sizeof(icon.name),"%s",p->name);
+    snprintf(icon.handle,sizeof(icon.handle),"unknown-user");
+    char detail[160];
+    snprintf(detail,sizeof(detail),LocalizeText("TEXT_CLAN_CLAIMABLE_DETAIL"),p->total);
+    member_card_name=p->name;member_card_unknown_avatar=true;
+    igPushID_Str(p->key);
+    bool clicked=user_card(d,&icon,detail);
+    igPopID();
+    member_card_name=NULL;member_card_unknown_avatar=false;
+    if(clicked){clan_comp_open_player(clan,p->key);break;}
+  }
+}
+
 static void clan_comp_standings(const social_snapshot* d){
   igSeparatorText(LocalizeText("TEXT_CLAN_COMP_WEEKLY"));
   igPushStyleColor_Vec4(ImGuiCol_Text,igGetStyle()->Colors[ImGuiCol_TextDisabled]);igTextWrapped("%s",LocalizeText("TEXT_CLAN_COMP_TIE"));igPopStyleColor(1);
@@ -690,6 +755,7 @@ static void draw_clan_competition(void){
     }else{
       // Shown now, so the card's New bubble (on Members and on the Weekly standings button) is done with.
       ui_settings_mark_seen("CLAN_MEMBER_CARD");
+      if(clan_comp.key[0]=='r'&&!clan_comp.player.account)ui_settings_mark_seen("CLAN_CLAIMABLE_MEMBERS");
       bool back=clan_comp_top_bar(d);
       if(!clan_comp.key[0])clan_comp_standings(d);
       else{
