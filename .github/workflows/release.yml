@@ -26,10 +26,19 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # ubuntu-24.04's mingw ld (2.41) can't place the .didat sections of the Vulkan
+    # delay-load lib ("relocation truncated"), so build on 26.04 like the dev machine.
+    container: ubuntu:26.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
     steps:
+      # git first, or checkout falls back to a tarball without history
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl
+
       - uses: actions/checkout@v7
 
       - name: Read version
@@ -44,8 +53,7 @@ jobs:
 
       - name: Install tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mingw-w64 make python3
+          apt-get install -y --no-install-recommends mingw-w64 make python3
           mkdir -p "$RUNNER_TEMP/tools" "$RUNNER_TEMP/vulkan"
           curl -fsSL "https://github.com/premake/premake-core/releases/download/v${PREMAKE_VERSION}/premake-${PREMAKE_VERSION}-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP/tools"
           mkdir -p "$RUNNER_TEMP/slang"
@@ -56,11 +64,6 @@ jobs:
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
           echo "VULKAN_SDK=$RUNNER_TEMP/vulkan" >> "$GITHUB_ENV"
-
-      # The committed delay-load lib comes from a newer dlltool whose .didat sections
-      # the runner's older ld can't place (relocation truncated), so rebuild it here.
-      - name: Rebuild Vulkan delay-load lib
-        run: x86_64-w64-mingw32-dlltool -d app/lib/vulkan-1.def -D vulkan-1.dll -y app/lib/libvulkan_delay.a
 
       - name: Build release
         run: |
