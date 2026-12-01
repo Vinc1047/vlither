@@ -68,7 +68,7 @@ jobs:
       - name: Build release
         run: |
           premake5 --file=project.lua gmake
-          make -C build/makefiles config=release_windows CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ -j"$(nproc)"
+          make -C build/makefiles config=release_windows CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw32-ar -j"$(nproc)"
           mkdir -p out/unsigned out/symbols
           cp build/bin/windows_x86_64_release/app.exe out/unsigned/
           cp build/bin/windows_x86_64_release/app.symbols.exe out/symbols/
