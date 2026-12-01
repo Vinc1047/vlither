@@ -57,6 +57,11 @@ jobs:
           echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
           echo "VULKAN_SDK=$RUNNER_TEMP/vulkan" >> "$GITHUB_ENV"
 
+      # The committed delay-load lib comes from a newer dlltool whose .didat sections
+      # the runner's older ld can't place (relocation truncated), so rebuild it here.
+      - name: Rebuild Vulkan delay-load lib
+        run: x86_64-w64-mingw32-dlltool -d app/lib/vulkan-1.def -D vulkan-1.dll -y app/lib/libvulkan_delay.a
+
       - name: Build release
         run: |
           premake5 --file=project.lua gmake
