@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/decoration_fx.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-01]
+ *
+ * Notes:
+ *  - decoration designs, drawn like the website; items and packs carry creator/sharing for SVIP 3 packs
+ */
 // Decoration Studio designs (backend decoration_studio.go) drawn by the PC client: artwork layers, particle emitters,
 // glow, colour washes and name colours. The website draws the same designs with the same numbers
 // (website/public/decoration-fx.mjs): particles are worked out from the time alone, so both show the same thing and
@@ -25,8 +34,8 @@ typedef struct dfx_design{
   bool base;int glow,background,background2,text,text2,text_glow;float glow_size,glow_pulse,bg_alpha;
   int layer_count,particle_count;dfx_layer layers[DFX_LAYERS];dfx_particle particles[DFX_PARTICLES];
 }dfx_design;
-typedef struct dfx_item{int id,category,template_id,currency,price,requirement,target,palette[2];bool available,has_design;char name[161],description[401];dfx_design design;}dfx_item;
-typedef struct dfx_pack{int id,items[4],currency,price,requirement;bool available;char name[161],description[401];}dfx_pack;
+typedef struct dfx_item{int id,category,template_id,currency,price,requirement,target,palette[2];unsigned creator;bool available,has_design;char name[161],description[401];dfx_design design;}dfx_item;
+typedef struct dfx_pack{int id,items[4],currency,price,requirement,sharing;unsigned creator;bool available;char name[161],description[401];}dfx_pack;
 typedef struct dfx_art{char hash[17],name[161];int w,h;long long created;}dfx_art;
 static struct{int revision,asked;bool loaded;dfx_item* items;int item_count;dfx_pack* packs;int pack_count;dfx_art* art;int art_count;double failed_at;
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
@@ -65,7 +74,7 @@ static void dfx_parse_design(struct mg_str j,dfx_design* d){
 }
 static void dfx_parse_item(struct mg_str item,dfx_item* x){
   memset(x,0,sizeof(*x));x->id=(int)dfx_num(item,"$.id",0);x->category=(int)dfx_num(item,"$.category",1);x->template_id=(int)dfx_num(item,"$.template",0);
-  x->currency=(int)dfx_num(item,"$.currency",4);x->price=(int)dfx_num(item,"$.price",0);x->requirement=(int)dfx_num(item,"$.requirement",0);x->target=(int)dfx_num(item,"$.target",0);
+  x->currency=(int)dfx_num(item,"$.currency",4);x->price=(int)dfx_num(item,"$.price",0);x->requirement=(int)dfx_num(item,"$.requirement",0);x->target=(int)dfx_num(item,"$.target",0);x->creator=(unsigned)dfx_num(item,"$.creator",0);
   x->palette[0]=(int)dfx_num(item,"$.palette[0]",0);x->palette[1]=(int)dfx_num(item,"$.palette[1]",0);x->available=dfx_bool(item,"$.available");
   dfx_str(item,"$.name",x->name,sizeof(x->name));dfx_str(item,"$.description",x->description,sizeof(x->description));
   struct mg_str design=mg_json_get_tok(item,"$.design");if(design.len&&design.buf[0]=='{'){x->has_design=true;dfx_parse_design(design,&x->design);}
@@ -79,7 +88,7 @@ static void dfx_parse_catalog(const char* body,size_t length){
   if((ni&&!xi)||(np&&!xp)||(na&&!xa)){free(xi);free(xp);free(xa);return;}
   off=0;for(int i=0;i<ni&&(off=mg_json_next(items,off,&k,&v))>0;i++)dfx_parse_item(v,&xi[i]);
   off=0;for(int i=0;i<np&&(off=mg_json_next(packs,off,&k,&v))>0;i++){dfx_pack* p=&xp[i];p->id=(int)dfx_num(v,"$.id",0);p->currency=(int)dfx_num(v,"$.currency",4);p->price=(int)dfx_num(v,"$.price",0);
-    p->requirement=(int)dfx_num(v,"$.requirement",0);p->available=dfx_bool(v,"$.available");dfx_str(v,"$.name",p->name,sizeof(p->name));dfx_str(v,"$.description",p->description,sizeof(p->description));
+    p->requirement=(int)dfx_num(v,"$.requirement",0);p->creator=(unsigned)dfx_num(v,"$.creator",0);p->sharing=(int)dfx_num(v,"$.sharing",0);p->available=dfx_bool(v,"$.available");dfx_str(v,"$.name",p->name,sizeof(p->name));dfx_str(v,"$.description",p->description,sizeof(p->description));
     for(int s=0;s<4;s++){char path[16];snprintf(path,sizeof(path),"$.items[%d]",s);p->items[s]=(int)dfx_num(v,path,0);}}
   off=0;for(int i=0;i<na&&(off=mg_json_next(art,off,&k,&v))>0;i++){dfx_art* a=&xa[i];dfx_str(v,"$.hash",a->hash,sizeof(a->hash));dfx_str(v,"$.name",a->name,sizeof(a->name));
     a->w=(int)dfx_num(v,"$.w",0);a->h=(int)dfx_num(v,"$.h",0);a->created=(long long)dfx_num(v,"$.created",0);}

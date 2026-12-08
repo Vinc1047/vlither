@@ -4,7 +4,7 @@
 //   user/     what the player made or the game recorded for them (skins, notes,
 //             backgrounds, the server list, what was seen)
 // changelog.txt stays at app/res itself, where the updater knows it.
-// The launcher's settings are app/launcher.cfg.
+// The launcher's settings are in config/ and its reports are in user/.
 #ifndef FILE_LAYOUT_H
 #define FILE_LAYOUT_H
 // Call first in main(), before anything reads a file: makes the folders, and

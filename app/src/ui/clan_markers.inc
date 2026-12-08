@@ -121,7 +121,7 @@ static void draw_clan_team(const social_snapshot* d,const social_team* team){
  igEndDisabled();igEndDisabled();igSpacing();
  {char* edited=NULL;if(clan_marker_editor_popup(&edited)){free(image_asset);image_asset=edited;clan_marker_editor_pixels(draft.image);draft.has_image=true;}}
  if(!verified){igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){1,.74f,.4f,1});igTextWrapped("%s",LocalizeText("TEXT_CLAN_MARKER_VERIFIED_ONLY"));igPopStyleColor(1);}
- else{ImVec2 vip_at;igGetCursorScreenPos(&vip_at);draw_vip_badge(vip_at,igGetTextLineHeight(),false);igDummy((ImVec2){igGetTextLineHeight(),igGetTextLineHeight()});igSameLine(0,6);igTextWrapped("%s",LocalizeText(self->vip?"TEXT_CLAN_MARKER_VIP_SIZE":"TEXT_CLAN_MARKER_NORMAL_SIZE"));}
+ else{ImVec2 vip_at;igGetCursorScreenPos(&vip_at);ui_social_vip_icon(vip_at.x,vip_at.y,igGetTextLineHeight(),1);igDummy((ImVec2){igGetTextLineHeight(),igGetTextLineHeight()});igSameLine(0,6);igTextWrapped("%s",LocalizeText(self->vip?"TEXT_CLAN_MARKER_VIP_SIZE":"TEXT_CLAN_MARKER_NORMAL_SIZE"));}
  if(image_asset)igTextColored((ImVec4){.5f,.85f,.6f,1},"%s",LocalizeText("TEXT_CLAN_MARKER_IMAGE_READY"));
  // How big pictures and emojis are on the minimap (2026-11-23): a setting of this computer, saved at once; it does not
  // touch a plain dot. A later addition: its own New bubble (also on the Configure marker button) until it is used.

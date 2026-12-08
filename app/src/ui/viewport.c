@@ -10,6 +10,35 @@
 // so the old method stays the default; F10 switches to the copy.
 bool vlither_window_copy = false;
 
+#ifdef __ANDROID__
+static const float auto_scales[] = {1.f, .8f, .65f, .5f};
+static unsigned auto_scale_level;
+
+float ui_viewport_auto_scale(void) {
+  return auto_scales[auto_scale_level];
+}
+
+void ui_viewport_sample_gpu(tenv* env, double elapsed, double fence, bool playing) {
+  static double window_time, slow_gpu_time;
+  if (!env->usr->usrs.resolution_auto) auto_scale_level = 0;
+  if (!env->usr->usrs.resolution_auto || !playing || elapsed <= 0 || elapsed > .25 ||
+      auto_scale_level + 1 == sizeof(auto_scales) / sizeof(auto_scales[0])) {
+    window_time = slow_gpu_time = 0;
+    return;
+  }
+  window_time += elapsed;
+  if (elapsed > .0205 && fence > .20 * elapsed) slow_gpu_time += elapsed;
+  if (window_time < 2.5) return;
+  // When slow frames spend a substantial share on GPU fences, lower the scene size for this session.
+  // Acquire/present waits alone can be the display pacing the game.
+  if (slow_gpu_time > .65 * window_time) {
+    auto_scale_level++;
+    ui_viewport_request_resize(env);
+  }
+  window_time = slow_gpu_time = 0;
+}
+#endif
+
 void ui_viewport_init(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
@@ -50,11 +79,15 @@ void ui_viewport_resize(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
   float scale = usr->usrs.resolution_auto ? 1.0f : usr->usrs.resolution_scale;
+#ifdef __ANDROID__
+  if (usr->usrs.resolution_auto) scale = ui_viewport_auto_scale();
+#endif
   ivec2 render_size = {
       GLM_MAX(1, (int)lroundf(ctx->size[0] * scale)),
       GLM_MAX(1, (int)lroundf(ctx->size[1] * scale)),
   };
 
+  if (usr->r->size[0] == render_size[0] && usr->r->size[1] == render_size[1]) return;
   renderer_resize(usr->r, ctx, render_size);
   for (int i = 0; i < ctx->fif; i++)
     igImplVulkan_RemoveTexture(usr->viewport_widget.scene[i]);

@@ -14,6 +14,11 @@ bool stream_player_page(const char* platform, const char* url, char* out, size_t
 void stream_player_show(struct GLFWwindow* window, const char* platform, const char* url, float x, float y, float w, float h);
 // Keeps the stream going out of sight this frame (something is open over its place): shown again as it was.
 void stream_player_keep(void);
+// The Snakeatar page shares the window's WebView. take returns an owned response.
+bool stream_player_snakeatar_begin(const char* html);
+void stream_player_snakeatar_close(void);
+char* stream_player_snakeatar_take(void);
+bool stream_player_snakeatar_ready(void);
 void stream_player_ai_reply(const char* json);
 // Once a frame, after the interface was built: a player not shown this frame is hidden and stopped.
 void stream_player_frame(void);

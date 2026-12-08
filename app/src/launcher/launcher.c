@@ -548,9 +548,9 @@ static void describe_problem(const hardware* h, char* out, size_t size) {
   }
 }
 // Crash logs of earlier runs are put away when the game is opened: crashlog.txt, if there is one,
-// moves to app/crashlogs under the time it was last written, so the file beside the game only ever
+// moves to the crash archive under the time it was last written, so the current log only
 // holds what happened since it was last opened. The 64 newest are kept.
-#define CRASH_ARCHIVE "app\\crashlogs"
+#define CRASH_ARCHIVE "app\\res\\user\\crashlogs"
 #define CRASH_ARCHIVE_KEPT 64
 static int archived_name_order(const void* a, const void* b) { return strcmp((const char*)a, (const char*)b); }
 static void archive_crash_log(void) {

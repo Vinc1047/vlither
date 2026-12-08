@@ -1,3 +1,14 @@
+/*
+ * File:   app/src/ui/decoration_shop_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - decoration shop; VIP 2 and up equip name fonts without buying (backend wearsFontFree)
+ *  - the drawer's price is on its Buy button ("Buy Again" once owned), Buy and Equip centred
+ *  - VIP frames and set items are locked while VIP is not running (vip_locked, backend vipItemLocked)
+ */
 // The decoration store and My Profile → Appearance (2026-11-28), the PC twin of the website's (app.js decorationStore,
 // decorationDrawer, appearanceDecorations). Items are compact cards in a grid; the mouse on one shows a bigger preview
 // in a tooltip; clicking one opens the preview drawer at the right edge of the screen: the player's own profile, card
@@ -48,8 +59,9 @@ static bool deco_card(const social_snapshot* d,const social_decoration* const* i
 static int deco_columns(void){ImVec2 room;igGetContentRegionAvail(&room);int n=(int)((room.x+8)/(DECO_CARD_W+8));return n<1?1:n;}
 static void deco_foot(const social_snapshot* d,const social_decoration* x,char* out,size_t size,ImU32* color){
   if(deco_equipped(d,x)){snprintf(out,size,"%s",LocalizeLegacyText("Equipped"));*color=0xffffd0b4;}
+  else if(deco_owned(x)&&x->vip_locked){snprintf(out,size,"%s",LocalizeText("TEXT_DECORATION_VIP_LOCKED"));*color=0xff7a7aff;}
   else if(deco_owned(x)){snprintf(out,size,"%s",LocalizeLegacyText("Owned"));*color=0xffc2f09f;}
-  else{static const char* const needs[]={"","Verified","VIP","Permanent VIP"};snprintf(out,size,"%d %s%s%s",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),x->requirement>0&&x->requirement<=3?" · ":"",x->requirement>0&&x->requirement<=3?LocalizeLegacyText(needs[x->requirement]):"");*color=0xff7ad2ff;}
+  else{static const char* const needs[]={"","Verified","VIP","Permanent VIP"};char dn[24];snprintf(out,size,"%s %s%s%s",ui_dotted(x->price,dn,sizeof(dn)),LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),x->requirement>0&&x->requirement<=3?" · ":"",x->requirement>0&&x->requirement<=3?LocalizeLegacyText(needs[x->requirement]):"");*color=0xff7ad2ff;}
 }
 // Generic groups (user, 2026-11-30): the decorations of a kind that are in no pack, shown on the Packs page as one
 // group per kind. Not sold as a pack: a group's card opens its kind's page showing only those (deco_generic).
@@ -78,7 +90,7 @@ static void deco_store_grid(const social_snapshot* d,int category){
     for(size_t i=0;i<d->decoration_pack_count;i++){const social_decoration_pack* x=&d->decoration_packs[i];const social_decoration* items[4];int count=0;
       for(int k=0;k<4;k++){const social_decoration* item=x->items[k]?decoration_find(d,x->items[k]):NULL;if(item)items[count++]=item;}
       if(!count)continue;if(n%columns)igSameLine(0,8);n++;
-      char foot[48];snprintf(foot,sizeof(foot),"%d %s  ·  %d",x->price,LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),count);
+      char foot[48];char dn[24];snprintf(foot,sizeof(foot),"%s %s  ·  %d",ui_dotted(x->price,dn,sizeof(dn)),LocalizeLegacyText(x->currency==SOCIAL_ITEM_CLAN_POINTS?"CP":"Scales"),count);
       if(deco_card(d,items,count,x->name,foot,0xff7ad2ff,deco_drawer.kind==2&&deco_drawer.id==x->id,x->id)){bool same=deco_drawer.kind==2&&deco_drawer.id==x->id;deco_drawer.kind=same?0:2;deco_drawer.id=same?0:x->id;}}
     deco_generic_cards(d,columns);
   }else for(size_t i=0;i<d->decoration_count;i++){const social_decoration* x=&d->decorations[i];if(x->category!=category||!deco_for_sale(x)||(deco_generic&&deco_in_pack(d,x->id)))continue;
@@ -94,22 +106,35 @@ static void deco_name(ImDrawList* draw,const social_profile* p,ImVec2 at,float s
   dfx_name_glow(draw,font,size,at,p->name,p->decoration_ids[2]);
   ImDrawList_AddText_FontPtr(draw,font,size,at,dfx_name_color(p->decoration_ids[2],igGetColorU32_Col(ImGuiCol_Text,1)),p->name,NULL,0,NULL);
 }
+// The chosen item or pack and its decorations; 0 when nothing (or something gone) is chosen.
+static int deco_drawer_items(const social_snapshot* d,const social_decoration_pack** pack,const social_decoration** offer,const social_decoration* items[4]){
+  int count=0;*pack=NULL;*offer=NULL;if(!deco_drawer.id)return 0;
+  if(deco_drawer.kind==2){for(size_t i=0;i<d->decoration_pack_count;i++)if(d->decoration_packs[i].id==deco_drawer.id)*pack=&d->decoration_packs[i];
+    if(*pack)for(int k=0;k<4;k++){const social_decoration* item=(*pack)->items[k]?decoration_find(d,(*pack)->items[k]):NULL;if(item)items[count++]=item;}}
+  else if((*offer=decoration_find(d,deco_drawer.id)))items[count++]=*offer;
+  return count;
+}
+static bool deco_drawer_open(const social_snapshot* d){
+  const social_decoration_pack* pack;const social_decoration* offer;const social_decoration* items[4];
+  if(!deco_drawer_items(d,&pack,&offer,items))deco_drawer.id=0;
+  return deco_drawer.id!=0;
+}
+// Drawn as the store's right column (store_ui.inc), framed like the inventory's details: fixed beside the grid.
 static void deco_drawer_draw(const social_snapshot* d){
-  if(!deco_drawer.id)return;
-  const social_decoration_pack* pack=NULL;const social_decoration* offer=NULL;const social_decoration* items[4];int count=0;
-  if(deco_drawer.kind==2){for(size_t i=0;i<d->decoration_pack_count;i++)if(d->decoration_packs[i].id==deco_drawer.id)pack=&d->decoration_packs[i];
-    if(pack)for(int k=0;k<4;k++){const social_decoration* item=pack->items[k]?decoration_find(d,pack->items[k]):NULL;if(item)items[count++]=item;}}
-  else if((offer=decoration_find(d,deco_drawer.id)))items[count++]=offer;
+  const social_decoration_pack* pack;const social_decoration* offer;const social_decoration* items[4];
+  int count=deco_drawer_items(d,&pack,&offer,items);
   if(!count){deco_drawer.id=0;return;}
   static social_profile p;const social_profile* me=social_get_profile(d,d->self_id);
   if(me)p=*me;else{memset(&p,0,sizeof(p));snprintf(p.name,sizeof(p.name),"Vlither");}
   for(int i=0;i<count;i++)deco_wear(&p,items[i]);
-  ImGuiIO* io=igGetIO_Nil();float w=fminf(380,io->DisplaySize.x-32),top=56;
-  igSetNextWindowPos((ImVec2){io->DisplaySize.x-w-16,top},ImGuiCond_Always,(ImVec2){0,0});igSetNextWindowSize((ImVec2){w,io->DisplaySize.y-top-16},ImGuiCond_Always);
-  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){14,12}));
-  bool open=true;const char* title=pack?pack->name:offer->name;char window[220];snprintf(window,sizeof(window),"%s###deco_drawer",title);
-  if(igBegin(window,&open,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings)){
-    igBringWindowToDisplayFront(igGetCurrentWindow());
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);
+  if(ui_social_begin_child("deco_details",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0)){
+    // The name, and the close button in the corner (as inventory_details).
+    {const char* title=pack?pack->name:offer->name;float close=igGetFrameHeight();ImVec2 room;igGetContentRegionAvail(&room);
+     ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize*1.2f);
+     igPushTextWrapPos(igGetCursorPosX()+room.x-close-6);igTextColored((ImVec4){.9f,.94f,1,1},"%s",title);igPopTextWrapPos();if(bold)igPopFont();
+     ImVec2 after;igGetCursorPos(&after);igSetCursorPos((ImVec2){igGetCursorPosX()+room.x-close,igGetStyle()->WindowPadding.y});
+     if(icon_button("##deco_details_close",0xea0f,close))deco_drawer.id=0;if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_CLOSE_7D9EB7AC"));igSetCursorPos(after);}
     igTextDisabled("%s",pack?LocalizeLegacyText("Pack"):decoration_category(offer->category));
     ImDrawList* draw=igGetWindowDrawList();ImVec2 room;
     // The profile.
@@ -136,21 +161,37 @@ static void deco_drawer_draw(const social_snapshot* d){
     // Price, Buy and Equip.
     igSeparator();
     int price=pack?pack->price:offer->price,currency=pack?pack->currency:offer->currency,requirement=pack?pack->requirement:offer->requirement;bool eligible=pack?pack->can_buy:offer->can_buy;
-    igTextColored((ImVec4){1,.82f,.48f,1},"%d %s",price,gift_item_name(currency));
-    if(requirement>=1&&requirement<=3){static const char* const requirements[]={"Verified","VIP","Permanent VIP"};igSameLine(0,10);igTextDisabled("%s",LocalizeLegacyText(requirements[requirement-1]));}
+    if(requirement>=1&&requirement<=3){static const char* const requirements[]={"Verified","VIP","Permanent VIP"};centered_heading(LocalizeLegacyText(requirements[requirement-1]),igGetStyle()->Colors[ImGuiCol_TextDisabled]);}
     const bool affordable=(currency==SOCIAL_ITEM_CLAN_POINTS?d->wallet.clan_points:d->self_points)>=price;
+    bool owned=false;for(int i=0;i<count;i++)owned|=deco_owned(items[i]);
+    // VIP 2 and up wear any name font without buying it (backend vip_levels.go wearsFontFree).
+    bool free_font=!pack&&offer->category==3&&ui_social_vip_level()>=2;
+    // The price sits on Buy, as on chests. Clan points have no glyph.
+    char buy[96];const char* what=owned&&!pack?LocalizeText("TEXT_DECORATION_BUY_AGAIN"):LocalizeLegacyText(pack?"Buy pack":"Buy");
+    if(currency==SOCIAL_ITEM_CLAN_POINTS)snprintf(buy,sizeof(buy),"%s - %d %s###deco_buy",what,price,LocalizeLegacyText("CP"));
+    else{char glyph[5];emoji_utf8(0xe93b,glyph);snprintf(buy,sizeof(buy),"%s - %s %d###deco_buy",what,glyph,price);}
+    bool on=!pack&&deco_equipped(d,offer);
+    const char* equip=LocalizeLegacyText(pack?"Equip pack":on?"Remove":"Equip");
+    bool show_equip=owned||free_font;
+    center_row(action_width(buy)+(show_equip?igGetStyle()->ItemSpacing.x+action_width(equip):0));
     igBeginDisabled(!eligible||!affordable||!d->available);
-    if(colored_action(LocalizeLegacyText(pack?"Buy pack":"Buy"),true)&&run((social_command){.action=SOCIAL_BUY_DECORATION,.item_id=deco_drawer.id,.team_id=currency,.value=price}))reward_fx_sent(SOCIAL_BUY_DECORATION,items[0]->id,false);
+    if(colored_action(buy,true)&&run((social_command){.action=SOCIAL_BUY_DECORATION,.item_id=deco_drawer.id,.team_id=currency,.value=price}))reward_fx_sent(SOCIAL_BUY_DECORATION,items[0]->id,false);
     igEndDisabled();
     if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)&&(!eligible||!affordable))igSetTooltip("%s",LocalizeLegacyText(!eligible?"This decoration is unavailable to you":"Not enough points for this reward"));
-    bool owned=false;for(int i=0;i<count;i++)owned|=deco_owned(items[i]);
-    if(owned){igSameLine(0,8);igBeginDisabled(!d->available);
-      if(pack){if(igButton(LocalizeLegacyText("Equip pack"),(ImVec2){0,0}))run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=pack->id});}
-      else{bool on=deco_equipped(d,offer);if(igButton(LocalizeLegacyText(on?"Remove":"Equip"),(ImVec2){0,0}))run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=on?0:offer->id,.value=offer->category});}
+    if(show_equip){igSameLine(0,-1);igBeginDisabled(!d->available);
+      if(pack){if(igButton(equip,(ImVec2){0,0}))run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=pack->id});}
+      else{igBeginDisabled(offer->vip_locked&&!on);if(igButton(equip,(ImVec2){0,0}))run((social_command){.action=SOCIAL_EQUIP_DECORATION,.item_id=on?0:offer->id,.value=offer->category});igEndDisabled();
+        if(offer->vip_locked&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",LocalizeText("TEXT_DECORATION_VIP_LOCKED_TIP"));}
       igEndDisabled();}
+    // "Free with VIP 2" under the buttons, with that level's diamond.
+    if(free_font&&!owned){
+      const char* tip=LocalizeText("TEXT_VIP_FONT_FREE");float side=igGetTextLineHeight(),gap=4;ImVec2 size;igCalcTextSize(&size,tip,NULL,false,-1);
+      igSpacing();center_row(side+gap+size.x);ImVec2 at;igGetCursorScreenPos(&at);
+      ui_social_vip_gem(igGetWindowDrawList(),at.x,at.y,side,2);igDummy((ImVec2){side+gap,side});igSameLine(0,0);
+      ImVec4 blue;igColorConvertU32ToFloat4(&blue,ui_social_vip_level_color(2));igTextColored(blue,"%s",tip);
+    }
   }
-  igEnd();igPopStyleVar(1);
-  if(!open)deco_drawer.id=0;
+  igEndChild();igPopStyleColor(1);
 }
 
 // ---- My Profile → Appearance: the owned decorations, by kind, as a local draft (user, 2026-11-28): clicking a card
@@ -194,6 +235,8 @@ static void appearance_decorations(const social_snapshot* d){
     for(size_t i=0;i<d->decoration_count;i++){const social_decoration* x=&d->decorations[i];if(x->category!=category||!deco_owned(x))continue;
       if(!n)igTextDisabled("%s",decoration_category(category));
       if(n%columns)igSameLine(0,8);n++;bool on=appearance_draft[category-1]==x->id,worn=deco_equipped(d,x);
+      if(x->vip_locked&&!on&&!worn){deco_card(d,&x,1,x->name,LocalizeText("TEXT_DECORATION_VIP_LOCKED"),0xff7a7aff,false,x->id);
+        if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_DECORATION_VIP_LOCKED_TIP"));continue;}
       const char* foot=on?(worn?"Equipped":"Will be worn"):(worn?"Will be taken off":"Wear");
       if(deco_card(d,&x,1,x->name,LocalizeLegacyText(foot),on?0xffffd0b4:worn?0xff7a7aff:0xffb0b0b0,on,x->id)){appearance_draft[category-1]=on?0:x->id;appearance_editing=true;}}}
   const char* label=LocalizeLegacyText("Open the decoration store");ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-action_width(label))*.5f));

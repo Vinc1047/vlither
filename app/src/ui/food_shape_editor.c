@@ -1,3 +1,4 @@
+#include "../game/touch_controls.h"
 #include "food_shape_editor.h"
 #include "social_ui.h"
 
@@ -10,7 +11,7 @@
 #include "picture_atlas.h"
 #include "../localization.h"
 #include <external/stb/stb_image.h>
-#ifdef _WIN32
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
 #include <stdio.h>
 #include "../native_dialog.h"
 #endif
@@ -96,13 +97,13 @@ void food_shape_editor_request(void) { library_requested = true; }
 // else what differs from its background (the colour of its corners), as a logo on a plain ground. 1 done, 0 no
 // image chosen, -1 it could not be read.
 static int import_image(unsigned char* target) {
-#ifdef _WIN32
-  wchar_t file[MAX_PATH] = L"";
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  wchar_t file[1024] = L"";
   OPENFILENAMEW dialog = {0};
   dialog.lStructSize = sizeof(dialog);
   dialog.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif\0";
   dialog.lpstrFile = file;
-  dialog.nMaxFile = MAX_PATH;
+  dialog.nMaxFile = sizeof(file) / sizeof(*file);
   dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!native_open_file(&dialog)) return 0;
   FILE* f = _wfopen(file, L"rb");
@@ -264,6 +265,7 @@ void food_shape_editor_popup(void) {
     ImVec2 at;
     igGetCursorScreenPos(&at);
     igInvisibleButton("##food_shape_canvas", (ImVec2){side, side}, 0);
+    touch_controls_canvas(false);
     bool hovered = igIsItemHovered(0), active = igIsItemActive();
     ImDrawList* draw = igGetWindowDrawList();
     ImDrawList_AddRectFilled(draw, at, (ImVec2){at.x + side, at.y + side}, 0xff14110f, 0, 0);
@@ -346,7 +348,9 @@ void food_shape_editor_popup(void) {
         import_failed = done < 0;
         if (done > 0) { remember(); memcpy(cells, imported, CELLS); }
       }
+#ifndef __ANDROID__
       if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_FOOD_SHAPE_IMPORT_HINT"));
+#endif
       if(imported_image.pixels&&igButton(LocalizeLabel("TEXT_FOOD_EDIT_IMAGE"),(ImVec2){130,0}))image_edit_requested=true;
       if (import_failed) igTextColored((ImVec4){1, .45f, .4f, 1}, "%s", LocalizeText("TEXT_FOOD_SHAPE_IMPORT_NONE"));
     }

@@ -1,9 +1,25 @@
+/*
+ * File:   app/src/game/user_settings.c
+ * Original author: for-loop9
+ * Modified by: Vinc1047
+ * Added:  2026-01-25
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - player settings, loaded and saved; save_that_seconds goes up to 320 (VIP level reach)
+ *  - no user.dat yet = fresh install: writes the "#fresh" line of settings-seen.cfg (no New bubbles for new players)
+ */
 #include "user_settings.h"
 #include "../network/server_address.h"
 
 #include <string.h>
 #include <stddef.h>
 #include <thermite.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 // Off, high quality at 30 frames a second, three seconds before a kill and
 // three after, kills from a score of 6000, and the clips of a game offered
@@ -49,6 +65,17 @@ static void user_settings_reverse_hotkey_default(user_settings* s){
  s->reverse_steering_hotkey=(hotkey){key,false,0,"Reverse Steering"};
  s->reverse_hotkey_signature=REVERSE_HOTKEY_SIGNATURE;
 }
+static void user_settings_interaction_default(user_settings* s) {
+  int key = GLFW_KEY_P;
+  while (user_settings_binding_used(s, &s->interaction_hotkey, key)) {
+    if (++key > GLFW_KEY_Z) { key = GLFW_KEY_UNKNOWN; break; }
+  }
+  s->interaction_hotkey = (hotkey){key, false, 0, "Interaction"};
+  for (int i = 0; i < INTERACTION_SLOTS; i++) s->interaction_slots[i] = (uint8_t)(i + 1);
+  s->interaction_style = INTERACTION_GRID;
+  s->interaction_signature = INTERACTION_SIGNATURE;
+}
+
 static void user_settings_kill_cam_default(user_settings* usr_settings) {
   usr_settings->kill_cam = false;
   usr_settings->kill_cam_quality = KILL_CAM_HIGH;
@@ -127,12 +154,18 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->marker_icon_percent = MARKER_ICON_DEFAULT;
   usr_settings->reward_fx_signature = 0x52465831;
   usr_settings->reward_fx = true;
+  usr_settings->inventory_unmuted = false;
   usr_settings->touch_signature = TOUCH_SIGNATURE;
-  usr_settings->touch_steer = TOUCH_STEER_FLOATING;
+  usr_settings->touch_steer = TOUCH_STEER_FIXED;
   usr_settings->touch_size = 1;
-  usr_settings->touch_boost = TOUCH_BOOST_LEFT;
-  usr_settings->touch_zoom = TOUCH_ZOOM_PINCH;
+  usr_settings->touch_boost = TOUCH_BOOST_RIGHT;
+  usr_settings->touch_zoom = TOUCH_ZOOM_BOTH;
   usr_settings->touch_opacity = 60;
+  usr_settings->touch_zoom_in_place[0] = usr_settings->touch_zoom_in_place[1] = -1;
+  memset(usr_settings->touch_buttons, 0, sizeof(usr_settings->touch_buttons));
+#ifdef __ANDROID__
+  usr_settings->mobile_social_button_scale = MOBILE_SOCIAL_BUTTON_SCALE_DEFAULT;
+#endif
   usr_settings->touch_place_signature = TOUCH_PLACE_SIGNATURE;
   for (int i = 0; i < TOUCH_PLACES; i++) usr_settings->touch_place[i][0] = usr_settings->touch_place[i][1] = -1;
   usr_settings->touch_laser[0] = usr_settings->touch_laser[1] = true;
@@ -359,6 +392,7 @@ void user_settings_default(user_settings* usr_settings) {
   // Last: it looks at the keys the others hold.
   user_settings_record_hotkey_default(usr_settings);
   user_settings_reverse_hotkey_default(usr_settings);
+  user_settings_interaction_default(usr_settings);
   user_settings_game_actions_default(usr_settings);
   // As the effects always were with these modes' boost and render mode.
   for (int i = 0; i < 2; i++) usr_settings->boost_segment_colors[i] = user_settings_boost_colors_were(&usr_settings->modes[i]);
@@ -366,20 +400,22 @@ void user_settings_default(user_settings* usr_settings) {
 
 void write_default_settings(user_settings* usr_settings) {
   user_settings_default(usr_settings);
-
-  FILE* f = fopen(USER_SETTINGS_FILE, "wb");
-  if (f == NULL) {
-    printf("Error creating settings file.");
-    exit(-1);
-  }
-
-  fwrite(usr_settings, sizeof(user_settings), 1, f);
-  fclose(f);
+  save_user_settings(usr_settings);
 }
 
 // The checks every settings file goes through after it is read: values out of range, fields older files lack (by their
 // signatures) and what is only valid with another setting. bytes_read: how much of the struct the file had.
 static void settings_repair(user_settings* usr_settings,size_t bytes_read) {
+#ifdef __ANDROID__
+  if (bytes_read < offsetof(user_settings, mobile_social_button_scale) + sizeof(usr_settings->mobile_social_button_scale) ||
+      usr_settings->mobile_social_button_scale < 100 || usr_settings->mobile_social_button_scale > 500)
+    usr_settings->mobile_social_button_scale = MOBILE_SOCIAL_BUTTON_SCALE_DEFAULT;
+  if (bytes_read < offsetof(user_settings, mobile_refresh_custom) + sizeof(usr_settings->mobile_refresh_custom) ||
+      !(usr_settings->mobile_refresh_rate >= 1 && usr_settings->mobile_refresh_rate <= 1000)) {
+    usr_settings->mobile_refresh_rate = 0;
+    usr_settings->mobile_refresh_custom = false;
+  }
+#endif
   user_settings_steering_validate(usr_settings);
   if(usr_settings->food_hide_signature!=FOOD_HIDE_SIGNATURE)usr_settings->hide_food[0]=usr_settings->hide_food[1]=HIDE_FOOD_OFF;
   for(int i=0;i<2;i++)if(usr_settings->hide_food[i]<0||usr_settings->hide_food[i]>=HIDE_FOOD_OPTIONS)usr_settings->hide_food[i]=HIDE_FOOD_OFF;
@@ -487,12 +523,24 @@ static void settings_repair(user_settings* usr_settings,size_t bytes_read) {
       (reverse_hotkey->key != GLFW_KEY_UNKNOWN && !tkeyboard_binding_valid(reverse_hotkey->key)) ||
       reverse_hotkey->mode < 0 || reverse_hotkey->mode > 1)
     user_settings_reverse_hotkey_default(usr_settings);
+  if (usr_settings->interaction_signature != INTERACTION_SIGNATURE)
+    user_settings_interaction_default(usr_settings);
+  hotkey* interaction = &usr_settings->interaction_hotkey;
+  if (interaction->key != GLFW_KEY_UNKNOWN && !tkeyboard_binding_valid(interaction->key))
+    interaction->key = GLFW_KEY_UNKNOWN;
+  interaction->active = false;
+  interaction->mode = 0;
+  if (usr_settings->interaction_style < 0 || usr_settings->interaction_style >= INTERACTION_STYLES)
+    usr_settings->interaction_style = INTERACTION_GRID;
+  // The same emoji may sit on several keys (R2, 2026-12-07).
+  for (int i = 0; i < INTERACTION_SLOTS; i++)
+    if (usr_settings->interaction_slots[i] > INTERACTION_REACTIONS) usr_settings->interaction_slots[i] = 0;
   reverse_hotkey->active = false;
   usr_settings->reverse_legacy_normal = usr_settings->reverse_legacy_assist = false;
   if(usr_settings->game_actions_signature!=GAME_ACTIONS_SIGNATURE)user_settings_game_actions_default(usr_settings);
   for(int a=0;a<GAME_ACTION_COUNT;a++){hotkey* hk=usr_settings->game_actions+a;if(hk->key!=-1&&!tkeyboard_binding_valid(hk->key))hk->key=-1;if(hk->mode<0||hk->mode>1||tkeyboard_binding_scroll(hk->key))hk->mode=1;hk->active=false;}
   if(usr_settings->zoom_signature!=0x5a4f4d31){usr_settings->disable_zoom=false;usr_settings->zoom_signature=0x5a4f4d31;}
-  if(usr_settings->save_that_seconds<5||usr_settings->save_that_seconds>60)usr_settings->save_that_seconds=15;
+  if(usr_settings->save_that_seconds<5||usr_settings->save_that_seconds>320)usr_settings->save_that_seconds=15;
   // A size this build does not know (a settings file from a newer one) falls back to the default.
   if(usr_settings->ui_font_size<0||usr_settings->ui_font_size>=NUM_FONT_SIZES)usr_settings->ui_font_size=FONT_SIZE_SMALL;
   if(usr_settings->stats_font_size<0||usr_settings->stats_font_size>FONT_SIZE_LARGE)usr_settings->stats_font_size=FONT_SIZE_REGULAR;
@@ -547,13 +595,13 @@ static void settings_repair(user_settings* usr_settings,size_t bytes_read) {
   if(usr_settings->marker_icon_signature!=MARKER_ICON_SIGNATURE||usr_settings->marker_icon_percent<100||usr_settings->marker_icon_percent>180)usr_settings->marker_icon_percent=MARKER_ICON_DEFAULT;
   usr_settings->marker_icon_signature=MARKER_ICON_SIGNATURE;
   if(bytes_read<offsetof(user_settings,reward_fx_signature)+sizeof(usr_settings->reward_fx_signature)+sizeof(usr_settings->reward_fx)||usr_settings->reward_fx_signature!=0x52465831){usr_settings->reward_fx=true;usr_settings->reward_fx_signature=0x52465831;}
-  // Touch controls: the floating joystick, boost on the left, pinch to zoom, medium size, 60 % opaque by default.
+  // Touch controls: fixed left joystick, right boost, zoom buttons and pinch.
   if(bytes_read<offsetof(user_settings,touch_opacity)+sizeof(usr_settings->touch_opacity)||usr_settings->touch_signature!=TOUCH_SIGNATURE){
-    usr_settings->touch_steer=TOUCH_STEER_FLOATING;usr_settings->touch_size=1;usr_settings->touch_boost=TOUCH_BOOST_LEFT;usr_settings->touch_zoom=TOUCH_ZOOM_PINCH;usr_settings->touch_opacity=60;usr_settings->touch_signature=TOUCH_SIGNATURE;}
-  if(usr_settings->touch_steer<0||usr_settings->touch_steer>=TOUCH_STEERS)usr_settings->touch_steer=TOUCH_STEER_FLOATING;
+    usr_settings->touch_steer=TOUCH_STEER_FIXED;usr_settings->touch_size=1;usr_settings->touch_boost=TOUCH_BOOST_RIGHT;usr_settings->touch_zoom=TOUCH_ZOOM_BOTH;usr_settings->touch_opacity=60;usr_settings->touch_signature=TOUCH_SIGNATURE;}
+  if(usr_settings->touch_steer<0||usr_settings->touch_steer>=TOUCH_STEERS)usr_settings->touch_steer=TOUCH_STEER_FIXED;
   if(usr_settings->touch_size<0||usr_settings->touch_size>2)usr_settings->touch_size=1;
-  if(usr_settings->touch_boost<0||usr_settings->touch_boost>=TOUCH_BOOSTS)usr_settings->touch_boost=TOUCH_BOOST_LEFT;
-  if(usr_settings->touch_zoom<0||usr_settings->touch_zoom>=TOUCH_ZOOMS)usr_settings->touch_zoom=TOUCH_ZOOM_PINCH;
+  if(usr_settings->touch_boost<0||usr_settings->touch_boost>=TOUCH_BOOSTS)usr_settings->touch_boost=TOUCH_BOOST_RIGHT;
+  if(usr_settings->touch_zoom<0||usr_settings->touch_zoom>=TOUCH_ZOOMS)usr_settings->touch_zoom=TOUCH_ZOOM_BOTH;
   if(usr_settings->touch_opacity<20||usr_settings->touch_opacity>100)usr_settings->touch_opacity=60;
   // Moved controls and the phone's laser: none moved and the laser on in both modes by default. A phone shows the
   // crosshair in Normal too then, since there is no mouse pointer to aim with.
@@ -564,16 +612,41 @@ static void settings_repair(user_settings* usr_settings,size_t bytes_read) {
     usr_settings->modes[0].show_crosshair=true;
 #endif
   }
+  bool old_touch_layout = bytes_read < offsetof(user_settings,touch_zoom_in_place) + sizeof(usr_settings->touch_zoom_in_place);
+#ifdef __ANDROID__
+  if (old_touch_layout && usr_settings->touch_steer == TOUCH_STEER_FLOATING &&
+      usr_settings->touch_boost == TOUCH_BOOST_LEFT && usr_settings->touch_zoom == TOUCH_ZOOM_PINCH &&
+      usr_settings->touch_size == 1 && usr_settings->touch_opacity == 60 &&
+      usr_settings->touch_place[TOUCH_PLACE_STICK][0] < 0 && usr_settings->touch_place[TOUCH_PLACE_BOOST][0] < 0 &&
+      usr_settings->touch_place[TOUCH_PLACE_ZOOM_OUT][0] < 0) {
+    usr_settings->touch_steer = TOUCH_STEER_FIXED;
+    usr_settings->touch_boost = TOUCH_BOOST_RIGHT;
+    usr_settings->touch_zoom = TOUCH_ZOOM_BOTH;
+  }
+#endif
+  if(old_touch_layout ||
+     !(usr_settings->touch_zoom_in_place[0]>=0 && usr_settings->touch_zoom_in_place[0]<=1 &&
+       usr_settings->touch_zoom_in_place[1]>=0 && usr_settings->touch_zoom_in_place[1]<=1))
+    usr_settings->touch_zoom_in_place[0] = usr_settings->touch_zoom_in_place[1] = -1;
   for(int i=0;i<TOUCH_PLACES;i++)for(int k=0;k<2;k++){float v=usr_settings->touch_place[i][k];if(!(v>=0&&v<=1))usr_settings->touch_place[i][0]=usr_settings->touch_place[i][1]=-1;}
+  if (bytes_read < offsetof(user_settings, touch_buttons) + sizeof(usr_settings->touch_buttons))
+    memset(usr_settings->touch_buttons, 0, sizeof(usr_settings->touch_buttons));
+  for (int i = 0; i < TOUCH_BUTTONS; i++)
+    if (usr_settings->touch_buttons[i].shape >= TOUCH_SHAPES) usr_settings->touch_buttons[i].shape = TOUCH_SHAPE_CIRCLE;
 }
 // The same checks for settings that came from elsewhere (a shared config, settings_presets.c): a whole struct.
 void user_settings_repair(user_settings* usr_settings) { settings_repair(usr_settings, sizeof(user_settings)); }
 
 static void read_saved_settings(user_settings* usr_settings) {
   FILE* f = fopen(USER_SETTINGS_FILE, "rb");
+  if (!f) f = fopen("user.dat", "rb");
 
   if (f == NULL) {
-    // File doesn't exist → create it
+    // No settings yet: a fresh install. Nothing that ships now is new to this player, so tell
+    // ui/settings.c to count every New bubble as seen (it fills in the build on first read).
+    FILE* seen = fopen(SETTINGS_SEEN_FILE, "rb");
+    if (seen) fclose(seen);
+    else if ((seen = fopen(SETTINGS_SEEN_FILE, "w"))) { fputs("#fresh\n", seen); fclose(seen); }
     write_default_settings(usr_settings);
     return;
   }
@@ -712,14 +785,46 @@ void read_user_settings(user_settings* usr_settings) {
 
 void save_user_settings(user_settings* usr_settings) {
   server_address_trim(usr_settings->ipv4,sizeof(usr_settings->ipv4));
-  FILE* f = fopen(USER_SETTINGS_FILE, "wb");
-  if (f == NULL) {
-    printf("Error saving settings.");
-    exit(-1);
+#ifdef _WIN32
+  char temp[MAX_PATH], folder[MAX_PATH];
+  const char* path = USER_SETTINGS_FILE;
+  const char* slash = strrchr(path, '/');
+  const char* backslash = strrchr(path, '\\');
+  if (backslash && (!slash || backslash > slash)) slash = backslash;
+  if (slash) snprintf(folder, sizeof(folder), "%.*s", (int)(slash - path), path);
+  else strcpy(folder, ".");
+  if (!GetTempFileNameA(folder, "usr", 0, temp)) {
+    fprintf(stderr, "Could not create a settings file.\n");
+    return;
   }
-
-  fwrite(usr_settings, sizeof(user_settings), 1, f);
-  fclose(f);
+  FILE* f = fopen(temp, "wb");
+#else
+  char temp[512];
+  if (snprintf(temp, sizeof(temp), "%s.XXXXXX", USER_SETTINGS_FILE) >= (int)sizeof(temp)) return;
+  int fd = mkstemp(temp);
+  if (fd < 0) {
+    fprintf(stderr, "Could not create a settings file.\n");
+    return;
+  }
+  FILE* f = fdopen(fd, "wb");
+  if (!f) close(fd);
+#endif
+  bool ok = false;
+  if (f) {
+    ok = fwrite(usr_settings, sizeof(*usr_settings), 1, f) == 1;
+    if (fclose(f)) ok = false;
+  }
+  if (ok) {
+#ifdef _WIN32
+    ok = MoveFileExA(temp, USER_SETTINGS_FILE, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+    ok = rename(temp, USER_SETTINGS_FILE) == 0;
+#endif
+  }
+  if (!ok) {
+    remove(temp);
+    fprintf(stderr, "Could not save settings.\n");
+  }
 }
 
 

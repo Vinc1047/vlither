@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/game/preview_world.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - the small offline world behind the settings previews and the settings FPS probe (TEXT_PRESET_BENCHMARK)
+ */
 #include "skin_colors.h"
 #include "preview_world.h"
 
@@ -37,6 +46,12 @@ static unsigned preview_random(void){if(!benchmarking())return (unsigned)rand();
 static int shown_mode;
 // The setting the world was made for: some need a world of their own (see world_make).
 static const char* made_for;
+
+#ifndef __ANDROID__
+bool preview_world_benchmark_active(void) {
+  return world_made && made_for && !strcmp(made_for, "TEXT_PRESET_BENCHMARK");
+}
+#endif
 
 static bool showing(const char* id) { return shown_id && !strcmp(shown_id, id); }
 
@@ -168,7 +183,7 @@ void preview_world_close(tenv* env) {
 }
 
 // A frame of the world, drawn into the part of the window given (in window pixels).
-bool preview_world_frame(tenv* env, const char* setting, int which, float left, float top, float width, float height) {
+bool preview_world_frame(tenv* env, const char* setting, int which, float left, float top, float width, float height, float zoom) {
   shown_id = setting;
   shown_mode = which;
   tuser_data* usr = env->usr;
@@ -200,8 +215,9 @@ bool preview_world_frame(tenv* env, const char* setting, int which, float left, 
   usrs->hotkeys[HOTKEY_ASSIST].active = shown_mode != 0;
   usrs->hide_ui_hotkey.active = false;
   bool editing=showing("TEXT_EDITOR_GAME_PREVIEW");
-  if (showing("TEXT_GAME_LAYOUT_EDITOR")) mode->show_crosshair = false;
-  float preview_zoom=PREVIEW_ZOOM*(editing?editor_zoom*fminf(width/560.f,height/320.f):1);
+  // The FPS probe draws full screen behind the menu: its crosshair would land on the real window.
+  if (showing("TEXT_GAME_LAYOUT_EDITOR") || benchmarking()) mode->show_crosshair = false;
+  float preview_zoom=PREVIEW_ZOOM*zoom*(editing?editor_zoom*fminf(width/560.f,height/320.f):1);
   bool boosting = (editing&&editor_boost)||benchmarking();
   if(editing&&o){
     o->cv=usrs->default_skin%NUM_DEFAULT_SKINS;o->accessory=usrs->accessory;o->ntl_tag=ui_ntl_tag_worn();o->cusk_len=0;

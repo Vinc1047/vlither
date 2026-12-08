@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/ui/clan_leagues_ui.inc
+ * Author: Vinc1047
+ * Added:  2026-11-20
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - included by reserved_ui.inc; website twin is clanLeaguesView in website/public/app.js
+ *  - 2026-12-06 (K1): Leagues is the default, a Players column (this season), claimable clans open their page
+ */
 // Clan Leagues (backend clan_leagues.go, network/community_leaderboard.h): a second clan ranking beside Top Clans,
 // chosen with the Classic / Leagues switch at the top of Top Clans. 14-day seasons; Bronze, Silver, Gold, Diamond.
 // Standings: the season being played, one section a league, with each clan's points, where its points take it and
@@ -61,24 +71,31 @@ static void clan_league_standings(const social_snapshot* d, const clan_leagues* 
     center_row(clan_league_text_width(lines)); igTextColored(muted, "%s", lines);
     int shown = 0; for (int i = 0; i < b->count; i++) if (b->rows[i].league == league) shown++;
     if (!shown) { centered_heading(LocalizeText("CLAN_LEAGUES_EMPTY_LEAGUE"), muted); igSpacing(); igPopID(); continue; }
-    if (igBeginTable("##league_table", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp, (ImVec2){0, 0}, 0)) {
+    if (igBeginTable("##league_table", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp, (ImVec2){0, 0}, 0)) {
       igTableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, igGetFontSize() * 2.2f + 16, 0);
       igTableSetupColumn(LocalizeText("TEXT_TOP_CLANS_CLAN"), 0, 3, 0);
       igTableSetupColumn(LocalizeText("TEXT_TOP_CLANS_POINTS"), 0, 1, 0);
+      igTableSetupColumn(LocalizeText("CLAN_LEAGUES_PLAYERS"), 0, .8f, 0);
       igTableSetupColumn("##trend", 0, 1.2f, 0);
       igTableSetupColumn(LocalizeText("CLAN_LEAGUES_REWARD"), 0, 1.6f, 0);
       igTableNextRow(ImGuiTableRowFlags_Headers, 0);
-      for (int c = 0; c < 5; c++) { if (!igTableSetColumnIndex(c)) continue; igPushStyleColor_Vec4(ImGuiCol_Text, muted); igTableHeader(igTableGetColumnName_Int(c)); igPopStyleColor(1); if (c == 2 && igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("CLAN_LEAGUES_POINTS_TIP")); if (c == 4 && igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("CLAN_LEAGUES_REWARD_TIP")); }
+      for (int c = 0; c < 6; c++) { if (!igTableSetColumnIndex(c)) continue; igPushStyleColor_Vec4(ImGuiCol_Text, muted); igTableHeader(igTableGetColumnName_Int(c)); igPopStyleColor(1); if (c == 2 && igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("CLAN_LEAGUES_POINTS_TIP")); if (c == 3 && igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("CLAN_LEAGUES_PLAYERS_TIP")); if (c == 5 && igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("CLAN_LEAGUES_REWARD_TIP")); }
       float row_height = igGetTextLineHeight() + 6;
       for (int i = 0; i < b->count; i++) {
         const clan_league_row* r = &b->rows[i]; if (r->league != league) continue;
         igPushID_Int(i); igTableNextRow(0, row_height);
         igTableSetColumnIndex(0); place_mark(r->place - 1, row_height, false);
         igTableSetColumnIndex(1); clan_league_clan(d, r->team, r->tag, r->name, r->has_color, r->color, r->level);
+        // A claimable clan opens its page, as on Top Clans (K1).
+        if (r->claimable && !r->team) {
+          if (igIsItemHovered(0)) igSetMouseCursor(ImGuiMouseCursor_Hand);
+          if (igIsItemClicked(0)) { memset(&clan_info_entry, 0, sizeof(clan_info_entry)); snprintf(clan_info_entry.key, sizeof(clan_info_entry.key), "%s", r->key); snprintf(clan_info_entry.tag, sizeof(clan_info_entry.tag), "%s", r->tag); snprintf(clan_info_entry.name, sizeof(clan_info_entry.name), "%s", r->name); clan_info_entry.claimable = r->claimable; clan_info_entry.color = r->color; clan_info_entry.has_color = r->has_color; clan_info_entry.points = r->points; clan_info_requested = true; }
+        }
         if (r->claimable) { igSameLine(0, 8); igTextColored((ImVec4){.74f, .64f, .5f, 1}, "%s", LocalizeText("TEXT_TOP_CLANS_CLAIMABLE")); }
         igTableSetColumnIndex(2); igTextColored(r->points ? (ImVec4){.95f, .96f, .98f, 1} : (ImVec4){.42f, .46f, .5f, 1}, "%d", r->points);
-        igTableSetColumnIndex(3); clan_league_trend(r->league, r->next, b->preseason);
-        igTableSetColumnIndex(4);
+        igTableSetColumnIndex(3); igTextColored(r->season_players ? (ImVec4){.85f, .88f, .92f, 1} : (ImVec4){.42f, .46f, .5f, 1}, "%d", r->season_players);
+        igTableSetColumnIndex(4); clan_league_trend(r->league, r->next, b->preseason);
+        igTableSetColumnIndex(5);
         if (r->stash || r->quest_points) {
           char s1[16], q1[16], stash[48], qp[48]; snprintf(s1, sizeof(s1), "%d", r->stash); snprintf(q1, sizeof(q1), "%d", r->quest_points);
           snprintf(stash, sizeof(stash), LocalizeText("CLAN_LEAGUES_STASH"), s1); snprintf(qp, sizeof(qp), LocalizeText("CLAN_LEAGUES_QP"), q1);
@@ -136,7 +153,8 @@ static void clan_league_winners(int region, ImVec4 muted) {
 }
 // The Classic / Leagues switch, centred. True when the leagues are to be drawn instead of the classic board.
 static bool clan_leagues_switch(void) {
-  static int mode;
+  // Leagues first (K1, 2026-12-06); Classic stays one click away.
+  static int mode = 1;
   if (clan_leagues_visible(ui_social_token()) != 1) return false;
   const char* classic = LocalizeLabel("CLAN_LEAGUES_CLASSIC"); const char* leagues = LocalizeLabel("CLAN_LEAGUES");
   bool fresh = !ui_settings_seen("CLAN_LEAGUES"); ImGuiStyle* style = igGetStyle();

@@ -1,8 +1,8 @@
 // Create a Party and party invitations (backend party_invites.go, PARTY_INVITES_PLAN.md).
 // - The button under the Top 10 (party_overlay_button): "Create a Party" in a game without a party, an active clan or
 //   a clanmate of the activated clan on this server, or a clan event; "Party" once in one. One New bubble (PARTY_CREATE) covers the button and everything it opens.
-// - The Party window: the settings (max joiners, Public, Allow everyone to invite, Destroy party when host leaves),
-//   the members, Invite Players, Join Host and Leave Party.
+// - The Party window: tabs Settings (max joiners, Public, Allow everyone to invite, Destroy party when host leaves),
+//   Members (with Invite Players, Join Host and Leave Party) and Share; making a party shows the settings alone.
 // - The Invite Players window: Recents | Friends | Other People | Invitations, each with a search, 20 at a time.
 // - An invitation: a popup with Join / Reject on the title screen, a toast while in a game (the popup follows once the
 //   game is over).
@@ -35,28 +35,33 @@ static const char* party_reason_text(int reason){
     case 10:return LocalizeText("TEXT_PARTY_REASON_PRIVACY");case 11:return LocalizeText("TEXT_PARTY_REASON_BLOCKED");}
   return LocalizeText("TEXT_PARTY_REASON_UNAVAILABLE");}
 
-static void party_list_fetch(int tab,bool more){
+static bool party_list_fetch(int tab,bool more){
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-  party_candidate_list* l=&party_lists[tab];if(l->job)return;if(!more){l->count=0;l->more=false;}
+  party_candidate_list* l=&party_lists[tab];if(l->job)return false;if(!more){l->count=0;l->more=false;}
   snprintf(l->query,sizeof(l->query),"%s",party_search[tab]);char q[200]={0};mg_url_encode(l->query,strlen(l->query),q,sizeof(q));
   char path[320],url[512];snprintf(path,sizeof(path),"/v1/party-candidates?tab=%d&from=%d&q=%s",tab,more?l->count:0,q);
-  if(social_remote_address(&service,path,url,sizeof(url)))l->job=social_https_begin(url,ui_social_token(),NULL);l->loaded=true;l->failed=false;
+  if(social_remote_address(&service,path,url,sizeof(url)))l->job=social_https_begin(url,ui_social_token(),NULL);l->loaded=true;l->failed=!l->job;return true;
 #else
-  (void)tab;(void)more;
+  (void)tab;(void)more;return false;
 #endif
 }
-static void party_lists_poll(void){
+// Reads a finished /v1/party-candidates page into l (also used by the music room invitations).
+static void party_list_receive(party_candidate_list* l,const char* search){
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-  for(int tab=0;tab<3;tab++){party_candidate_list* l=&party_lists[tab];if(!l->job||!InterlockedCompareExchange(&l->job->done,0,0))continue;
-    if(l->job->status==200&&l->job->response){struct mg_str json=mg_str_n(l->job->response,l->job->length);struct mg_str list=mg_json_get_tok(json,"$.users"),e;
-      for(size_t at=0;l->count<PARTY_LIST_ROWS&&(at=mg_json_next(list,at,NULL,&e))>0;){party_candidate* c=&l->rows[l->count];memset(c,0,sizeof(*c));double v=0;if(mg_json_get_num(e,"$.id",&v))c->id=(social_id)v;
-        char* s=mg_json_get_str(e,"$.handle");if(s){snprintf(c->handle,sizeof(c->handle),"%s",s);mg_free(s);}s=mg_json_get_str(e,"$.name");if(s){snprintf(c->name,sizeof(c->name),"%s",s);mg_free(s);}
-        mg_json_get_bool(e,"$.online",&c->online);mg_json_get_bool(e,"$.inGame",&c->in_game);c->reason=(int)mg_json_get_long(e,"$.reason",0);c->until=(time_t)mg_json_get_long(e,"$.until",0);if(c->id)l->count++;}
-      bool more=false;mg_json_get_bool(json,"$.more",&more);l->more=more&&l->count<PARTY_LIST_ROWS;}
-    else l->failed=true;
-    social_https_release(l->job);l->job=NULL;}
+  if(!l->job||!InterlockedCompareExchange(&l->job->done,0,0))return;
+  if(strcmp(l->query,search)){l->count=0;l->more=false;l->loaded=false;}
+  else if(l->job->status==200&&l->job->response){struct mg_str json=mg_str_n(l->job->response,l->job->length);struct mg_str list=mg_json_get_tok(json,"$.users"),e;
+    for(size_t at=0;l->count<PARTY_LIST_ROWS&&(at=mg_json_next(list,at,NULL,&e))>0;){party_candidate* c=&l->rows[l->count];memset(c,0,sizeof(*c));double v=0;if(mg_json_get_num(e,"$.id",&v))c->id=(social_id)v;
+      char* s=mg_json_get_str(e,"$.handle");if(s){snprintf(c->handle,sizeof(c->handle),"%s",s);mg_free(s);}s=mg_json_get_str(e,"$.name");if(s){snprintf(c->name,sizeof(c->name),"%s",s);mg_free(s);}
+      mg_json_get_bool(e,"$.online",&c->online);mg_json_get_bool(e,"$.inGame",&c->in_game);c->reason=(int)mg_json_get_long(e,"$.reason",0);c->until=(time_t)mg_json_get_long(e,"$.until",0);if(c->id)l->count++;}
+    bool more=false;mg_json_get_bool(json,"$.more",&more);l->more=more&&l->count<PARTY_LIST_ROWS;}
+  else l->failed=true;
+  social_https_release(l->job);l->job=NULL;
+#else
+  (void)l;(void)search;
 #endif
 }
+static void party_lists_poll(void){for(int tab=0;tab<3;tab++)party_list_receive(&party_lists[tab],party_search[tab]);}
 
 // Under the Top 10 and every list below it, centred on the Top 10: in a game without a party "Create a Party"
 // (with its New bubble), in a party "Party". left: the Top 10's left edge.
@@ -68,10 +73,13 @@ static void party_overlay_button(tenv* env,float left){
   // In a party the cogwheel on the party box opens its window (user, 2026-11-23): no button here any more.
   if(party)return;
   const char* label=LocalizeLabel(party?"TEXT_PARTY_BUTTON":"TEXT_CREATE_PARTY");
-  ImVec2 window;igGetWindowSize(&window);float room=window.x-igGetStyle()->WindowPadding.x-left;float width=action_width(label);
+  ImVec2 window;igGetWindowSize(&window);float room=window.x-igGetStyle()->WindowPadding.x-left;ImVec2 text;igCalcTextSize(&text,label,NULL,true,-1);
+  float width=igGetFrameHeight()+2+10+text.x+16;
   bool bubble=!party&&!ui_settings_seen(PARTY_BUBBLE_KEY);float bubble_width=bubble?ui_settings_new_bubble_width()+4:0;
-  igDummy((ImVec2){1,2});igSetCursorPosX(left+fmaxf(0,(room-width-bubble_width)*.5f));
-  if(igButton(label,(ImVec2){0,0})){party_window_open=!party_window_open;if(party_window_open)ui_settings_mark_seen(PARTY_BUBBLE_KEY);}
+  igDummy((ImVec2){1,4});igSetCursorPosX(left+fmaxf(0,(room-width-bubble_width)*.5f));
+  // The members icon of the party chat tab, in the party list's light blue.
+  char glyph[5];emoji_utf8(0xe972,glyph);
+  if(hud_pill_button("##create_party",glyph,label,(ImVec4){.3f,.7f,1,1},width,0)){party_window_open=!party_window_open;if(party_window_open)ui_settings_mark_seen(PARTY_BUBBLE_KEY);}
   if(bubble){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x+4,lo.y,hi.y-lo.y,PARTY_BUBBLE_KEY);}
 }
 
@@ -125,23 +133,36 @@ static void draw_party_window(void){
   char title[160];if(party){const social_profile* h=social_get_profile(d,party->host);snprintf(title,sizeof(title),LocalizeText("TEXT_PARTY_TITLE"),h?h->handle:"unknown-user");}else snprintf(title,sizeof(title),"%s",LocalizeText("TEXT_CREATE_PARTY"));
   char name[200];snprintf(name,sizeof(name),"%s###party_window",title);
   ImGuiStyle saved=ui_social_theme_begin();party_window_frame(460);
+  // Only the theme's own colour behind it (user, 2026-12-07): no theme animation.
   if(igBegin(name,&party_window_open,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize)){
-    ui_social_theme_background();
-    // Settings: the host's, or the new party's.
-    if(!party||host){
+    // Settings | Members | Share once there is a party; making one shows the settings alone.
+    bool tabs=party!=NULL,settings_tab=!tabs,members_tab=false,share_tab=false;
+    if(tabs&&igBeginTabBar("##party_tabs",ImGuiTabBarFlags_None)){
+      if(igBeginTabItem(LocalizeLabel("TEXT_PARTY_TAB_SETTINGS"),NULL,0)){settings_tab=true;igEndTabItem();}
+      if(igBeginTabItem(LocalizeLabel("TEXT_PARTY_TAB_MEMBERS"),NULL,0)){members_tab=true;igEndTabItem();}
+      // Sharing came later than the window: its bubble shows on the tab too, opening the tab does not clear it.
+      bool share=igBeginTabItem(LocalizeLabel("TEXT_PARTY_TAB_SHARE"),NULL,0);
+      if(!ui_settings_seen("PARTY_SHARE")){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()+4,lo.y-igGetFontSize()*.5f,igGetFontSize(),"PARTY_SHARE");}
+      if(share){share_tab=true;igEndTabItem();}
+      igEndTabBar();igDummy((ImVec2){0,2});
+    }
+    // Settings: the host changes them (or the new party's); the others only see them.
+    if(settings_tab){
       party_section_begin("##party_settings",LocalizeText("TEXT_PARTY_SETTINGS"));
+      igBeginDisabled(party&&!host);
       char cap_format[64];snprintf(cap_format,sizeof(cap_format),LocalizeText("TEXT_PARTY_MAX_JOINERS_FORMAT"),tier);
       igSetNextItemWidth(-1);igSliderInt("##party_cap",&party_form_cap,1,tier,cap_format,ImGuiSliderFlags_AlwaysClamp);party_flag_tip("TEXT_PARTY_MAX_JOINERS_TIP");
       igCheckbox(LocalizeLabel("TEXT_PARTY_PUBLIC"),&party_form_public);party_flag_tip("TEXT_PARTY_PUBLIC_TIP");
       igCheckbox(LocalizeLabel("TEXT_PARTY_ANY_INVITE"),&party_form_any_invite);party_flag_tip("TEXT_PARTY_ANY_INVITE_TIP");
       igCheckbox(LocalizeLabel("TEXT_PARTY_DESTROY"),&party_form_destroy);party_flag_tip("TEXT_PARTY_DESTROY_TIP");
+      igEndDisabled();
       igDummy((ImVec2){0,4});int cap=party_form_cap>=tier?0:party_form_cap;
       if(!party){const char* create=LocalizeLabel("TEXT_PARTY_CREATE_ACTION");centered_buttons_start(action_width(create));if(colored_action(create,true))run((social_command){.action=SOCIAL_PARTY_CREATE,.value=cap,.channel=(social_channel)party_form_flags()});}
-      else{bool changed=cap!=party->cap||party_form_public!=party->is_public||party_form_any_invite!=party->any_invite||party_form_destroy!=party->destroy;
+      else if(host){bool changed=cap!=party->cap||party_form_public!=party->is_public||party_form_any_invite!=party->any_invite||party_form_destroy!=party->destroy;
         const char* save=LocalizeLabel("TEXT_PARTY_SAVE_SETTINGS");centered_buttons_start(action_width(save));igBeginDisabled(!changed);if(colored_action(save,true))run((social_command){.action=SOCIAL_PARTY_SETTINGS,.value=cap,.channel=(social_channel)party_form_flags()});igEndDisabled();}
       party_section_end();
     }
-    if(party){
+    if(members_tab){
       char heading[96];snprintf(heading,sizeof(heading),LocalizeText("TEXT_PARTY_MEMBER_COUNT"),(int)party->member_count-1,party->limit>0?party->limit:tier);
       party_section_begin("##party_members",heading);
       if(!host&&party->any_invite)centered_heading(LocalizeText("TEXT_PARTY_ANY_INVITE_ON"),(ImVec4){.6f,.85f,.6f,1});
@@ -161,9 +182,11 @@ static void draw_party_window(void){
       if(may_invite){if(ui_social_theme_button(invite,(ImVec2){0,0}))party_invite_window_open=true;igSameLine(0,-1);}
       if(can_join){igBeginDisabled(social_env->usr->gdata.conn!=DISCONNECTED||game_singleplayer_active());if(colored_action(join,true))join_social_server(party->server);igEndDisabled();if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)&&social_env->usr->gdata.conn!=DISCONNECTED)igSetTooltip("%s",LocalizeText("TEXT_PARTY_JOIN_HOST_TIP"));igSameLine(0,-1);}
       if(colored_action(leave,false)&&run((social_command){.action=SOCIAL_PARTY_LEAVE})){party_window_open=false;party_invite_window_open=false;}
-      // Share the party (backend party_cards.go): a card with a JOIN button in Global or Regional chat; in a private
-      // chat from its + menu. Its own New bubble (a later addition to the party window).
-      igDummy((ImVec2){0,4});party_section_begin("##party_share",LocalizeText("TEXT_PARTY_SHARE"));
+    }
+    // Share the party (backend party_cards.go): a card with a JOIN button in Global or Regional chat; in a private
+    // chat from its + menu. Its own New bubble (a later addition to the party window).
+    if(share_tab){
+      party_section_begin("##party_share",LocalizeText("TEXT_PARTY_SHARE"));
       {const char* global=LocalizeLabel("TEXT_PARTY_SHARE_GLOBAL");const char* regional=LocalizeLabel("TEXT_PARTY_SHARE_REGIONAL");const social_profile* me=social_get_profile(d,d->self_id);bool region=me&&me->region>0;
         bool fresh=!ui_settings_seen("PARTY_SHARE");float bubble=fresh?ui_settings_new_bubble_width()+6:0;
         centered_buttons_start(action_width(global)+(region?action_width(regional)+igGetStyle()->ItemSpacing.x:0)+bubble);
@@ -215,12 +238,19 @@ static void draw_party_invite_window(void){
     char slots[96];snprintf(slots,sizeof(slots),LocalizeText("TEXT_PARTY_FREE_SLOTS"),(int)fmax(0,(party->limit>0?party->limit:party_tier_cap(d))-((int)party->member_count-1)-party_pending_invites(d,party->id)));centered_heading(slots,(ImVec4){.75f,.8f,.86f,1});
     if(igBeginTabBar("##party_invite_tabs",0)){
       const char* tabs[4]={"TEXT_PARTY_TAB_RECENTS","TEXT_PARTY_TAB_FRIENDS","TEXT_PARTY_TAB_OTHERS","TEXT_PARTY_TAB_INVITATIONS"};
+      static double typed[3];
+      static bool submit[3];
       for(int tab=0;tab<4;tab++){char label[96];if(tab==3){int open=party_pending_invites(d,party->id);if(open)snprintf(label,sizeof(label),"%s (%d)###party_tab_3",LocalizeText(tabs[3]),open);else snprintf(label,sizeof(label),"%s###party_tab_3",LocalizeText(tabs[3]));}else snprintf(label,sizeof(label),"%s",LocalizeLabel(tabs[tab]));
         if(!igBeginTabItem(label,NULL,0))continue;
         char id[32];snprintf(id,sizeof(id),"##party_search_%d",tab);igSetNextItemWidth(-1);
-        if(igInputTextWithHint(id,LocalizeText(tab==2?"TEXT_PARTY_SEARCH_ALL":"TEXT_PARTY_SEARCH"),party_search[tab],sizeof(party_search[tab]),ImGuiInputTextFlags_EnterReturnsTrue,NULL,NULL)&&tab<3)party_list_fetch(tab,false);
+        if(igInputTextWithHint(id,LocalizeText(tab==2?"TEXT_PARTY_SEARCH_ALL":"TEXT_PARTY_SEARCH"),party_search[tab],sizeof(party_search[tab]),ImGuiInputTextFlags_EnterReturnsTrue,NULL,NULL)&&tab<3)submit[tab]=true;
         // A search runs half a second after typing stops, or at once with Enter.
-        if(tab<3){static double typed[3];if(igIsItemEdited())typed[tab]=igGetTime();if(typed[tab]>0&&igGetTime()-typed[tab]>.5&&strcmp(party_search[tab],party_lists[tab].query)){typed[tab]=0;party_list_fetch(tab,false);}}
+        if(tab<3){
+          if(igIsItemEdited())typed[tab]=igGetTime();
+          if(submit[tab]&&party_list_fetch(tab,false)){submit[tab]=false;typed[tab]=0;}
+          if(!submit[tab]&&typed[tab]&&igGetTime()-typed[tab]>=.5&&
+              (!strcmp(party_search[tab],party_lists[tab].query)||party_list_fetch(tab,false)))typed[tab]=0;
+        }
         igDummy((ImVec2){0,2});
         if(ui_social_begin_child("##party_rows",(ImVec2){0,0},0,0)){if(tab<3)party_candidate_rows(d,tab);else party_invitation_rows(d,party);}igEndChild();
         igEndTabItem();}

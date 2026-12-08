@@ -14,5 +14,12 @@ void native_dialog_set_window(struct GLFWwindow* window);
 // As GetOpenFileNameW and GetSaveFileNameW.
 BOOL native_open_file(OPENFILENAMEW* dialog);
 BOOL native_save_file(OPENFILENAMEW* dialog);
+#ifdef __ANDROID__
+BOOL native_snakeatar_open(const char* html, size_t length);
+void native_snakeatar_close(void);
+char* native_snakeatar_take(void);
+// Writes an existing file to the Android document the player creates. 1 saved, 0 cancelled, -1 failed.
+int native_export_document(const char* path, const char* name);
+#endif
 #endif
 #endif

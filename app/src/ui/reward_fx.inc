@@ -5,6 +5,10 @@
 // - The backpack stays 5 s after the last item lands (as long as it is hovered); clicking it opens the inventory.
 // - Using VIP shows the full-screen "VIP Active!" screen in the VIP blue: light rays, glow, the diamond popping in
 //   with a shine across it, rising sparkles and the time left. It closes after a few seconds or on a click.
+//   With VIP levels (2026-12-05) a VIP item donates points instead: the screen says how many, and takes the diamond
+//   and colour of the level they lead to ("SVIP 2 reached!" when it is a new one).
+// - Claiming a daily quest flies its Scales from Claim to the tip of the daily points bar's fill instead (bar_to:
+//   the points the fill reaches), and the fill grows once it lands.
 // The player can turn both off (Reward animations, My Profile -> Region & Language).
 // Start effects only after a successful response. Mail claims also match the announcement ID.
 
@@ -17,8 +21,8 @@
 #define RFX_VIP_TIME 3.4
 typedef struct {int kind;ImWchar glyph;int medal;ImU32 color;int chest;} rfx_item; // chest: kind*8+tier of a bought chest, 0 otherwise
 typedef struct {rfx_item items[RFX_BATCH_ITEMS];int count;} rfx_batch;
-typedef struct {int action;social_id announcement_id;rfx_batch batch;ImVec2 from;double asked;bool vip_use;} rfx_wait;
-typedef struct {rfx_item item;ImVec2 from,mid;double start;float spawn;bool launched;} rfx_flight;
+typedef struct {int action;social_id announcement_id;rfx_batch batch;ImVec2 from;double asked;bool vip_use;int bar_from,bar_to;} rfx_wait;
+typedef struct {rfx_item item;ImVec2 from,mid;double start;float spawn;bool launched;int bar_to;} rfx_flight;
 typedef struct {ImVec2 p,v;float age,life,size,drag,lift;ImVec4 c;} rfx_spark;
 static rfx_wait rfx_waiting[RFX_WAITING];static int rfx_waiting_count;
 static rfx_flight rfx_flights[RFX_FLIGHTS];static int rfx_flight_count;
@@ -27,7 +31,7 @@ static struct {ImVec2 at;float r;double start;ImVec4 c;} rfx_rings[8];
 static double rfx_last_time;
 // The backpack: shown since a flight started, last_land the latest arrival, count the items of this round.
 static struct {bool shown;double since,last_land,bounce;int count;float alpha;bool hovered;} rfx_bag;
-static struct {bool on;double start,closing;int kind;time_t until;bool permanent;float spawn;} rfx_vip;
+static struct {bool on;double start,closing;int kind;time_t until;bool permanent;float spawn;int level,points,donated;bool up;} rfx_vip;
 static rfx_spark rfx_vip_sparks[160];static int rfx_vip_spark_count;
 
 static void chest_draw(ImDrawList* draw,ImVec2 c,float size,int kind,int tier,float open,float glow,float alpha,float t);
@@ -62,8 +66,11 @@ static void rfx_ring(ImVec2 at,float r,ImVec4 c){for(int i=0;i<8;i++)if(rfx_ring
 static void reward_fx_queue(int action,social_id announcement_id,const rfx_batch* batch,bool vip_use,ImVec2 from){
   if(!reward_fx_enabled()||!batch->count)return;
   if(rfx_waiting_count==RFX_WAITING){memmove(rfx_waiting,rfx_waiting+1,(RFX_WAITING-1)*sizeof(rfx_wait));rfx_waiting_count--;}
-  rfx_waiting[rfx_waiting_count++]=(rfx_wait){action,announcement_id,*batch,from,igGetTime(),vip_use};
+  rfx_waiting[rfx_waiting_count++]=(rfx_wait){action,announcement_id,*batch,from,igGetTime(),vip_use,0,0};
 }
+// The daily points bar drawn this frame or the last one, and where its fill ends at points.
+static bool rfx_bar_shown(void){return quest_bar_fx.frame>0&&igGetFrameCount()-quest_bar_fx.frame<=1&&quest_bar_fx.top>0;}
+static ImVec2 rfx_bar_tip(int points){return (ImVec2){quest_bar_fx.x0+(quest_bar_fx.x1-quest_bar_fx.x0)*fminf(1,(float)points/(float)quest_bar_fx.top),quest_bar_fx.y};}
 static ImVec2 reward_fx_button_center(void){
   ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);
   return (ImVec2){(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f};
@@ -75,6 +82,14 @@ static void reward_fx_sent_at(int action,int kind,bool vip_use,ImVec2 from){
 static void reward_fx_sent(int action,int kind,bool vip_use){
   reward_fx_sent_at(action,kind,vip_use,reward_fx_button_center());
 }
+static void reward_fx_quest_sent(int from_points,int add){
+  rfx_batch batch={.items={{.kind=SOCIAL_ITEM_QUEST_POINTS}},.count=1};
+  if(!reward_fx_enabled())return;
+  reward_fx_queue(SOCIAL_CLAIM_QUEST,0,&batch,false,reward_fx_button_center());
+  rfx_wait* w=&rfx_waiting[rfx_waiting_count-1];w->bar_from=from_points;w->bar_to=from_points+(add>0?add:0);
+  // The new total may come before the answer: the fill waits for the flight (rfx_fly moves this to its landing).
+  quest_bar_fx.hold_points=from_points;quest_bar_fx.hold_until=igGetTime()+3;
+}
 static void reward_fx_mail_sent(social_id announcement_id,const rfx_batch* batch){
   reward_fx_queue(SOCIAL_CLAIM_ANNOUNCEMENT,announcement_id,batch,false,reward_fx_button_center());
 }
@@ -82,15 +97,17 @@ static void reward_fx_mail_sent(social_id announcement_id,const rfx_batch* batch
 static int reward_fx_partner_kind(const char* kind){return !strcmp(kind,"vip7")?SOCIAL_ITEM_VIP7:!strcmp(kind,"vip30")?SOCIAL_ITEM_VIP30:!strcmp(kind,"vipperm")?SOCIAL_ITEM_VIP_PERMANENT:SOCIAL_ITEM_QUEST_POINTS;}
 
 static void rfx_fly(const rfx_wait* w){
-  ImVec2 to=rfx_target();
+  bool bar=w->bar_to>0&&rfx_bar_shown();
+  ImVec2 to=bar?rfx_bar_tip(w->bar_to):rfx_target();
   ImVec2 mid={(w->from.x+to.x)*.5f+40,fminf(w->from.y,to.y)-70};
   double now=igGetTime();
   for(int i=0;i<w->batch.count&&rfx_flight_count<RFX_FLIGHTS;i++){
     double start=now+i*.085;
-    rfx_flights[rfx_flight_count++]=(rfx_flight){.item=w->batch.items[i],.from=w->from,.mid=mid,.start=start};
+    rfx_flights[rfx_flight_count++]=(rfx_flight){.item=w->batch.items[i],.from=w->from,.mid=mid,.start=start,.bar_to=bar?w->bar_to:0};
+    if(bar){quest_bar_fx.hold_points=w->bar_from;quest_bar_fx.hold_until=start+RFX_FLIGHT_TIME;continue;}
     rfx_bag.last_land=fmax(rfx_bag.last_land,start+RFX_FLIGHT_TIME);
   }
-  if(!rfx_bag.shown&&!rfx_to_tab()){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}
+  if(!bar&&!rfx_bag.shown&&!rfx_to_tab()){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}
 }
 static void rfx_vip_start(const social_snapshot* d,int kind){
   const social_profile* me=social_get_profile(d,d->self_id);time_t now=time(NULL);
@@ -98,6 +115,17 @@ static void rfx_vip_start(const social_snapshot* d,int kind){
   // The snapshot is still the one from before: a running VIP is extended by the item.
   time_t base=me&&me->vip&&d->wallet.vip_until>now?d->wallet.vip_until:now;
   rfx_vip.on=true;rfx_vip.start=igGetTime();rfx_vip.closing=0;rfx_vip.kind=kind;rfx_vip.permanent=kind==SOCIAL_ITEM_VIP_PERMANENT;rfx_vip.until=base+(time_t)days*86400;rfx_vip_spark_count=0;
+  rfx_vip.level=0;rfx_vip.donated=0;rfx_vip.up=false;
+  // VIP levels: the item donated its points. Worked out from the snapshot before it, like the time above.
+  const social_vip_level* v=&d->wallet.vip_level;
+  if(v->known&&kind>=SOCIAL_ITEM_VIP7&&kind<=SOCIAL_ITEM_VIP_PERMANENT){
+    static const int old[3]={60,200,1500};int k=kind-SOCIAL_ITEM_VIP7;
+    rfx_vip.donated=v->pack_points[k]>0?v->pack_points[k]:old[k];rfx_vip.points=v->points+rfx_vip.donated;
+    if(rfx_vip.points>v->ladder[6])rfx_vip.points=v->ladder[6];
+    for(int l=1;l<=7;l++)if(rfx_vip.points>=v->ladder[l-1])rfx_vip.level=l;
+    rfx_vip.up=rfx_vip.level>v->level;
+    rfx_vip.permanent=rfx_vip.level>=4;rfx_vip.until=base+(time_t)v->point_time*rfx_vip.donated;
+  }
 }
 // Match the response before starting a waiting effect.
 static void reward_fx_feedback(void){
@@ -126,10 +154,13 @@ static ImVec2 rfx_bezier(ImVec2 a,ImVec2 b,ImVec2 c,float t){float u=1-t;return 
 // A soft round glow: rings growing fainter outwards.
 static void rfx_glow(ImDrawList* draw,ImVec2 at,float r,ImVec4 c,float a){for(int k=6;k>=1;k--)ImDrawList_AddCircleFilled(draw,at,r*k/6.f,rfx_u32(c,a*.12f),32);}
 static void rfx_flights_draw(ImDrawList* draw,float dt){
-  ImVec2 to=rfx_target();bool tab=rfx_to_tab();double now=igGetTime();int keep=0;
+  ImVec2 to_default=rfx_target();bool tab=rfx_to_tab();double now=igGetTime();int keep=0;
   for(int i=0;i<rfx_flight_count;i++){
     rfx_flight* f=&rfx_flights[i];
     if(now<f->start){rfx_flights[keep++]=*f;continue;}
+    // Bound for the bar: its tip as drawn now (the window may scroll); the bar gone, the flight goes too.
+    bool bar=f->bar_to>0;ImVec2 to=bar?rfx_bar_tip(f->bar_to):to_default;
+    if(bar&&!rfx_bar_shown())continue;
     float t=fminf(1,(float)((now-f->start)/RFX_FLIGHT_TIME));
     ImVec4 c=rfx_color(f->item);
     if(!f->launched){
@@ -152,6 +183,7 @@ static void rfx_flights_draw(ImDrawList* draw,float dt){
       ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){at.x-extent.x*.5f,at.y-extent.y*.5f},f->item.color,glyph,NULL,0,NULL);
     }else achievement_medal_on(draw,corner,side,f->item.medal,false);
     rfx_fade(draw,first,alpha);
+    if(t>=1&&bar){rfx_ring(to,22,c);for(int n=0;n<14;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,110,.4f,2.4f,c);continue;}
     if(t>=1&&tab){rfx_ring(to,30,c);for(int n=0;n<10;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,90,.38f,2.4f,c);continue;}
     if(t>=1){if(!rfx_bag.shown){rfx_bag.shown=true;rfx_bag.since=now;rfx_bag.count=0;}rfx_bag.count++;rfx_bag.bounce=now;rfx_bag.last_land=fmax(rfx_bag.last_land,now);rfx_ring(to,40,c);for(int n=0;n<10;n++)rfx_spark_add(rfx_sparks,&rfx_spark_count,RFX_SPARKS,to,90,.38f,2.4f,c);continue;}
     rfx_flights[keep++]=*f;}
@@ -224,6 +256,10 @@ static void rfx_vip_draw(float dt){
     igBringWindowToDisplayFront(igGetCurrentWindow());
     if(igInvisibleButton("##vip_close",v->Size,0)&&t>.4f&&!rfx_vip.closing)rfx_vip.closing=now;
     ImDrawList* draw=igGetWindowDrawList();ImVec4 blue={.35f,.78f,1,1};
+    // The colour of the level reached; "blue" stays the name for whatever the screen is tinted in.
+    ImVec4 light={.55f,.86f,1,1},spark={.63f,.88f,1,1},title_color={.9f,.97f,1,1},sub={.56f,.84f,1,1};
+    if(rfx_vip.level){igColorConvertU32ToFloat4(&blue,ui_social_vip_level_color(rfx_vip.level));
+      light=(ImVec4){blue.x*.6f+.4f,blue.y*.6f+.4f,blue.z*.6f+.4f,1};spark=light;title_color=(ImVec4){blue.x*.3f+.7f,blue.y*.3f+.7f,blue.z*.3f+.7f,1};sub=light;}
     float fade=fminf(1,t/.25f)*(1-out),W=v->Size.x,H=v->Size.y;ImVec2 c={v->Pos.x+W*.5f,v->Pos.y+H*.5f-6};float u=fminf(1,fminf(W,H)/520);
     ImDrawList_AddRectFilled(draw,v->Pos,(ImVec2){v->Pos.x+W,v->Pos.y+H},rfx_u32((ImVec4){.01f,.03f,.09f,1},.78f*fade),0,0);
     // The band behind the "used" line, fading out to both sides.
@@ -238,13 +274,13 @@ static void rfx_vip_draw(float dt){
       ImDrawList_PrimWriteVtx(draw,(ImVec2){gc.x+dir.x*length-side.x*w,gc.y+dir.y*length-side.y*w},uv,rfx_u32(blue,0));
       ImDrawList_PrimWriteVtx(draw,(ImVec2){gc.x+dir.x*length+side.x*w,gc.y+dir.y*length+side.y*w},uv,rfx_u32(blue,0));
       ImDrawList_PrimWriteIdx(draw,(ImDrawIdx)first);ImDrawList_PrimWriteIdx(draw,(ImDrawIdx)(first+1));ImDrawList_PrimWriteIdx(draw,(ImDrawIdx)(first+2));}
-    float pulse=.85f+.15f*sinf(t/.18f);rfx_glow(draw,gc,150*u*pulse,(ImVec4){.55f,.86f,1,1},rays*.9f);
+    float pulse=.85f+.15f*sinf(t/.18f);rfx_glow(draw,gc,150*u*pulse,light,rays*.9f);
     // Sparkles rising around it.
-    for(rfx_vip.spawn+=dt*36;rfx_vip.spawn>=1;rfx_vip.spawn-=1)if(!rfx_vip.closing&&rfx_vip_spark_count<160){rfx_spark s={{c.x+(rfx_rand()-.5f)*300*u,c.y+90*u},{0,-(30+rfx_rand()*60)*u},0,1.4f+rfx_rand()*.9f,1+rfx_rand()*2.2f,1,0,(ImVec4){.63f,.88f,1,1}};rfx_vip_sparks[rfx_vip_spark_count++]=s;}
+    for(rfx_vip.spawn+=dt*36;rfx_vip.spawn>=1;rfx_vip.spawn-=1)if(!rfx_vip.closing&&rfx_vip_spark_count<160){rfx_spark s={{c.x+(rfx_rand()-.5f)*300*u,c.y+90*u},{0,-(30+rfx_rand()*60)*u},0,1.4f+rfx_rand()*.9f,1+rfx_rand()*2.2f,1,0,spark};rfx_vip_sparks[rfx_vip_spark_count++]=s;}
     {int keep=0;for(int i=0;i<rfx_vip_spark_count;i++){rfx_spark* s=&rfx_vip_sparks[i];s->age+=dt;if(s->age>=s->life)continue;s->p.y+=s->v.y*dt;float k=sinf(3.14159f*s->age/s->life)*(1-out);ImDrawList_AddCircleFilled(draw,s->p,s->size,rfx_u32(s->c,k),8);rfx_vip_sparks[keep++]=*s;}rfx_vip_spark_count=keep;}
     // The diamond pops in (overshooting a little) and floats; a shine sweeps across it.
     float pop=t<.45f?fmaxf(0,rfx_back_out(fminf(1,t/.45f))):1,side=92*u*pop,gy=gc.y-4*u+sinf(t/.4f)*3*u;
-    {int first=draw->VtxBuffer.Size;draw_vip_badge_on(draw,(ImVec2){c.x-side*.5f,gy-side*.5f},side);rfx_fade(draw,first,fade);}
+    {int first=draw->VtxBuffer.Size;if(rfx_vip.level)ui_social_vip_gem(draw,c.x-side*.5f,gy-side*.5f,side,rfx_vip.level);else draw_vip_badge_on(draw,(ImVec2){c.x-side*.5f,gy-side*.5f},side);rfx_fade(draw,first,fade);}
     float sweep=(t-.7f)/.65f;
     if(sweep>0&&sweep<1&&side>0){
       #define GEM(gx,gy_) (ImVec2){c.x-side*.5f+side*(gx),gy-side*.5f+side*(gy_)}
@@ -256,16 +292,21 @@ static void rfx_vip_draw(float dt){
       if(n>=3)ImDrawList_AddConvexPolyFilled(draw,two,n,rfx_u32((ImVec4){1,1,1,1},.7f*fade*sinf(3.14159f*sweep)));
     }
     // The texts: "30 days VIP used!" on the band, the title popping in, the time left under it.
-    char line[96];
-    if(rfx_vip.permanent)snprintf(line,sizeof(line),"%s",LocalizeText("TEXT_REWARD_FX_VIP_USED_PERMANENT"));
+    char line[96],head[96];
+    if(rfx_vip.level)snprintf(line,sizeof(line),LocalizeText("TEXT_REWARD_FX_VIP_DONATED"),rfx_vip.donated);
+    else if(rfx_vip.permanent)snprintf(line,sizeof(line),"%s",LocalizeText("TEXT_REWARD_FX_VIP_USED_PERMANENT"));
     else snprintf(line,sizeof(line),LocalizeText("TEXT_REWARD_FX_VIP_USED"),rfx_vip.kind==SOCIAL_ITEM_VIP7?7:30);
     rfx_text(draw,17*fmaxf(u,.8f),(ImVec2){c.x,by+19*u},rfx_u32((ImVec4){1,1,1,1},band),line,0);
     float title=fminf(1,fmaxf(0,(t-.3f)/.35f)),grow=1+.6f*(1-rfx_back_out(title));
-    rfx_text(draw,40*fmaxf(u,.8f)*grow,(ImVec2){c.x,c.y+78*u},rfx_u32((ImVec4){.9f,.97f,1,1},title*(1-out)),LocalizeText("TEXT_REWARD_FX_VIP_ACTIVE"),title*(1-out));
-    char left[64];
-    if(rfx_vip.permanent)snprintf(left,sizeof(left),"%s",LocalizeText("TEXT_REWARD_FX_VIP_FOREVER"));
+    if(!rfx_vip.level)snprintf(head,sizeof(head),"%s",LocalizeText("TEXT_REWARD_FX_VIP_ACTIVE"));
+    else if(rfx_vip.up)snprintf(head,sizeof(head),LocalizeText("TEXT_REWARD_FX_VIP_REACHED"),ui_social_vip_level_name(rfx_vip.level));
+    else snprintf(head,sizeof(head),"%s",ui_social_vip_level_name(rfx_vip.level));
+    rfx_text(draw,40*fmaxf(u,.8f)*grow,(ImVec2){c.x,c.y+78*u},rfx_u32(title_color,title*(1-out)),head,title*(1-out));
+    char left[96];
+    if(rfx_vip.level&&rfx_vip.level<7&&rfx_vip.permanent){const social_vip_level* v=&social_service_get(&service)->wallet.vip_level;{char a[16],b[16];snprintf(left,sizeof(left),LocalizeText("TEXT_REWARD_FX_VIP_POINTS"),ui_dotted(rfx_vip.points,a,sizeof(a)),ui_dotted(v->ladder[rfx_vip.level],b,sizeof(b)));}}
+    else if(rfx_vip.permanent)snprintf(left,sizeof(left),"%s",LocalizeText("TEXT_REWARD_FX_VIP_FOREVER"));
     else{long long s=(long long)(rfx_vip.until-time(NULL));if(s<0)s=0;char clock[40];snprintf(clock,sizeof(clock),"%lldd %02lld:%02lld:%02lld",s/86400,s%86400/3600,s%3600/60,s%60);snprintf(left,sizeof(left),LocalizeText("TEXT_REWARD_FX_VIP_LEFT"),clock);}
-    rfx_text(draw,15*fmaxf(u,.8f),(ImVec2){c.x,c.y+112*u},rfx_u32((ImVec4){.56f,.84f,1,1},title*(1-out)),left,0);
+    rfx_text(draw,15*fmaxf(u,.8f),(ImVec2){c.x,c.y+112*u},rfx_u32(sub,title*(1-out)),left,0);
     rfx_text(draw,igGetFontSize()*.85f,(ImVec2){c.x,v->Pos.y+H-18},rfx_u32((ImVec4){.78f,.84f,.92f,1},.7f*title*(1-out)),LocalizeText("TEXT_REWARD_FX_CLOSE"),0);
   }
   igEnd();igPopStyleVar(2);

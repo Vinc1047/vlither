@@ -198,11 +198,10 @@ static void game_preview_release_cut(void) {
 }
 static void game_preview_release_saved(void) {
   game_preview.tried = false;
-  if (!game_preview.saved) return;
-  vkDeviceWaitIdle(photo_env->ctx->device);
+  if (game_preview.saved) vkDeviceWaitIdle(photo_env->ctx->device);
   if (game_preview.saved_set) igImplVulkan_RemoveTexture(game_preview.saved_set);
   animated_background_close(photo_env->ctx, game_preview.animated);
-  destroy_texture(photo_env->ctx, game_preview.saved);
+  if (game_preview.saved) destroy_texture(photo_env->ctx, game_preview.saved);
   game_preview.saved = NULL; game_preview.animated = NULL; game_preview.saved_set = 0;
 }
 // most_height: how tall the whole of it may be, so that it fits where it is pinned; 0 for as the box needs.
@@ -235,9 +234,10 @@ static void game_preview_draw(bool editing, float most_height) {
       const char* file = "app/res/user/game-background.image";
       if (animated_background_file(file)) game_preview.animated = animated_background_open(ctx, file, &game_preview.saved);
       else game_preview.saved = create_menu_background_texture(ctx, file);
-      if (game_preview.saved) game_preview.saved_set = igImplVulkan_AddTexture(r->linear_sampler, game_preview.saved->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
-    animated_background_update(ctx, game_preview.animated);
+    if (game_preview.animated) game_preview.saved = animated_background_update(ctx, game_preview.animated);
+    if (game_preview.saved && !game_preview.saved_set)
+      game_preview.saved_set = igImplVulkan_AddTexture(r->linear_sampler, game_preview.saved->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     picture = game_preview.saved; picture_set = game_preview.saved_set;
     if (picture) { picture_w = picture->size[0]; picture_h = picture->size[1]; }
   }

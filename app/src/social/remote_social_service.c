@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/social/remote_social_service.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - talks to the backend: commands, snapshots, JSON parsing; send new fields only when used (old backends)
+ *  - the picture cache (img_cache) is shared by every running client, in the accounts' hidden data folder
+ */
 #include "../ui/music_rooms.h"
 #include "../localization.h"
 #include "social_service.h"
@@ -13,6 +23,7 @@ char social_login_install[33];
 #include "game_result_outbox.h"
 #include "../network/server_address.h"
 #include "score_flags.h"
+#include "../userdata.h"
 #include <external/stb/stb_image.h>
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
 #include <direct.h>
@@ -22,9 +33,8 @@ char social_login_install[33];
 #endif
 
 // Poll-driven HTTP: no blocking I/O or mutation retries on the render path.
-// ---- pictures: avatars, clan icons, banners and snake tags are kept in app/res/img_cache between runs
+// ---- pictures: avatars, clan icons, banners and snake tags are kept in img_cache between runs
 enum {PICTURE_AVATAR,PICTURE_ICON,PICTURE_BANNER,PICTURE_STREAM,PICTURE_TAG};
-#define PICTURE_CACHE "app/res/img_cache"
 // The biggest picture, a banner, in bytes.
 #define PICTURE_BYTES (SOCIAL_BANNER_W*SOCIAL_BANNER_H*4)
 // Pictures asked from the server with one snapshot, and picture files opened for one.
@@ -36,6 +46,7 @@ typedef struct remote_state {
   struct mg_mgr mgr; struct mg_connection* connection; social_service* service;
   char result_path[GAME_RESULT_PATH_MAX],result_failed[GAME_RESULT_PATH_MAX];uint64_t result_retry;
   char url[192]; char* queue[32]; int actions[32]; unsigned head, count;
+  bool decoration_command;
   struct { const char* body; social_message message; bool music; } pending[33];
   size_t pending_count;
   social_id pending_id;
@@ -114,11 +125,54 @@ static size_t json_picture(struct mg_str j,const char* path){
   size_t n=strlen(str),bytes=0;if(n>=4&&str[0]!='#'&&n<=(PICTURE_BYTES+2)/3*4)bytes=mg_base64_decode(str,n,(char*)picture_data,sizeof(picture_data));
   mg_free(str);return bytes;
 }
-// app/res/img_cache/id_100026_profilepic_<hash>: one file a picture, holding the bytes the hash was made of.
+// The picture cache sits in the hidden data folder of the accounts (userdata.h), one for every install and
+// account on this machine, so several running clients share it. Falls back to app/res when that folder is missing.
+// The cache of older builds in app/res/img_cache is moved over once (a picture already there is dropped).
+static void picture_cache_adopt(const char* dir){
+#if !defined(VLITHER_USERDATA_LOCAL)
+  char from[USERDATA_PATH_MAX],to[USERDATA_PATH_MAX];
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  WIN32_FIND_DATAA found;HANDLE search=FindFirstFileA("app/res/img_cache/*",&found);
+  if(search!=INVALID_HANDLE_VALUE){do{
+    if(found.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
+    snprintf(from,sizeof(from),"app/res/img_cache/%s",found.cFileName);snprintf(to,sizeof(to),"%s/%s",dir,found.cFileName);
+    if(rename(from,to))remove(from);
+  }while(FindNextFileA(search,&found));FindClose(search);}
+  _rmdir("app/res/img_cache");
+#else
+  glob_t found;if(!glob("app/res/img_cache/*",0,NULL,&found)){for(size_t i=0;i<found.gl_pathc;i++){
+    const char* name=strrchr(found.gl_pathv[i],'/');snprintf(to,sizeof(to),"%s%s",dir,name);
+    snprintf(from,sizeof(from),"%s",found.gl_pathv[i]);if(rename(from,to))remove(from);
+  }globfree(&found);}
+  rmdir("app/res/img_cache");
+#endif
+#else
+  (void)dir;
+#endif
+}
+static const char* picture_cache(void){
+  static char dir[USERDATA_PATH_MAX];
+  if(dir[0])return dir;
+  // built aside and copied last, so a second thread never sees half a path
+  char base[USERDATA_PATH_MAX-16],made[USERDATA_PATH_MAX];
+  if(!userdata_dir(base,sizeof(base)))snprintf(made,sizeof(made),"app/res/img_cache");
+  else{
+    snprintf(made,sizeof(made),"%simg_cache",base);
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+    _mkdir(made);
+#else
+    mkdir(made,0755);
+#endif
+    picture_cache_adopt(made);
+  }
+  memcpy(dir,made,sizeof(dir));
+  return dir;
+}
+// img_cache/id_100026_profilepic_<hash>: one file a picture, holding the bytes the hash was made of.
 static const char* picture_kind(int kind){return kind==PICTURE_AVATAR?"profilepic":kind==PICTURE_ICON?"clanicon":kind==PICTURE_TAG?"snaketag":"clanbanner";}
-static void picture_file(char* out,size_t cap,int kind,social_id id,uint64_t hash){snprintf(out,cap,PICTURE_CACHE "/id_%u_%s_%016llx",id,picture_kind(kind),(unsigned long long)hash);}
+static void picture_file(char* out,size_t cap,int kind,social_id id,uint64_t hash){snprintf(out,cap,"%s/id_%u_%s_%016llx",picture_cache(),id,picture_kind(kind),(unsigned long long)hash);}
 static bool picture_cache_load(int kind,social_id id,uint64_t hash,uint32_t* pixels){
-  char path[128];picture_file(path,sizeof(path),kind,id,hash);
+  char path[USERDATA_PATH_MAX];picture_file(path,sizeof(path),kind,id,hash);
   FILE* f=fopen(path,"rb");if(!f)return false;
   size_t bytes=fread(picture_data,1,sizeof(picture_data),f);fclose(f);
   // A file that is not what its name says is thrown away, and the picture downloaded again.
@@ -127,20 +181,23 @@ static bool picture_cache_load(int kind,social_id id,uint64_t hash,uint32_t* pix
 }
 // Keeps a picture that arrived, in place of the one the same player or clan had before.
 static void picture_cache_store(int kind,social_id id,uint64_t hash,const unsigned char* data,size_t bytes){
-  char path[128],older[128];picture_file(path,sizeof(path),kind,id,hash);
+  char path[USERDATA_PATH_MAX],older[USERDATA_PATH_MAX],part[USERDATA_PATH_MAX+24];picture_file(path,sizeof(path),kind,id,hash);
   FILE* f=fopen(path,"rb");if(f){fclose(f);return;}
-  snprintf(older,sizeof(older),PICTURE_CACHE "/id_%u_%s_*",id,picture_kind(kind));
+  const char* cache=picture_cache();
+  snprintf(older,sizeof(older),"%s/id_%u_%s_*",cache,id,picture_kind(kind));
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-  _mkdir(PICTURE_CACHE);
+  _mkdir(cache);
   WIN32_FIND_DATAA found;HANDLE search=FindFirstFileA(older,&found);
-  if(search!=INVALID_HANDLE_VALUE){do{snprintf(older,sizeof(older),PICTURE_CACHE "/%s",found.cFileName);remove(older);}while(FindNextFileA(search,&found));FindClose(search);}
+  if(search!=INVALID_HANDLE_VALUE){do{snprintf(older,sizeof(older),"%s/%s",cache,found.cFileName);remove(older);}while(FindNextFileA(search,&found));FindClose(search);}
 #else
-  mkdir(PICTURE_CACHE,0755);
+  mkdir(cache,0755);
   glob_t found;if(!glob(older,0,NULL,&found)){for(size_t i=0;i<found.gl_pathc;i++)remove(found.gl_pathv[i]);globfree(&found);}
 #endif
-  f=fopen(path,"wb");if(!f)return;
+  // Written under another name first: another running client may be storing the same picture.
+  snprintf(part,sizeof(part),"%s.%08x.part",path,(unsigned)(mg_millis()*2654435761u^(uintptr_t)&f));
+  f=fopen(part,"wb");if(!f)return;
   bool written=fwrite(data,1,bytes,f)==bytes;
-  if(fclose(f)||!written)remove(path);
+  if(fclose(f)||!written||rename(part,path))remove(part);
 }
 // One picture of a snapshot, as pixels. The server sends
 //   the picture itself: new to this client, or asked for with need=;
@@ -190,9 +247,13 @@ static void pictures_follow_up(remote_state* r){
   if((r->need[0]&&!stuck)||r->reads_left)r->refresh=true;
 }
 static void feedback(remote_state* r,const char* message,bool error) {
+  if(r->decoration_command){
+    r->service->decoration_feedback_revision++;
+    r->service->decoration_feedback_error=error;
+  }
  if(r->action==SOCIAL_SEND_ANNOUNCEMENT){r->service->announcement_feedback_revision++;r->service->announcement_feedback_error=error;copy(r->service->announcement_feedback,sizeof(r->service->announcement_feedback),message);}
   social_service* s=r->service;copy(s->feedback,sizeof(s->feedback),message);s->feedback_error=error;s->feedback_action=r->action;s->feedback_announcement_id=r->claim_announcement_sent;s->feedback_revision++;
-  s->feedback_quiet=r->action==SOCIAL_SKIN_USE||r->action==SOCIAL_BUY_CHEST||r->action==SOCIAL_OPEN_CHEST||r->action==SOCIAL_INVENTORY_SEEN||r->action==SOCIAL_SEND_MESSAGE||r->action==SOCIAL_SEND_STAFF_MESSAGE||r->action==SOCIAL_MUSIC_CHAT||r->action==SOCIAL_VOTE_SKIN||r->action==SOCIAL_VOTE_MILESTONE||r->action==SOCIAL_MARK_READ||r->action==SOCIAL_VOTE_ACHIEVEMENT||r->action==SOCIAL_SHARE_ACHIEVEMENT||r->action==SOCIAL_SHARE_CLIP||r->action==SOCIAL_FINISH_GAME||r->action==SOCIAL_REPORT_KILL||r->action==SOCIAL_VOTE_STREAM||r->action==SOCIAL_VOTE_TAG||r->action==SOCIAL_SET_TAG_LOOK||r->action==SOCIAL_WEAR_TAG;
+  s->feedback_quiet=r->action==SOCIAL_SKIN_USE||r->action==SOCIAL_BUY_CHEST||r->action==SOCIAL_OPEN_CHEST||r->action==SOCIAL_INVENTORY_SEEN||r->action==SOCIAL_SEND_MESSAGE||r->action==SOCIAL_SEND_STAFF_MESSAGE||r->action==SOCIAL_MUSIC_CHAT||r->action==SOCIAL_VOTE_SKIN||r->action==SOCIAL_VOTE_MILESTONE||r->action==SOCIAL_MARK_READ||r->action==SOCIAL_AWAY_SEEN||r->action==SOCIAL_VOTE_ACHIEVEMENT||r->action==SOCIAL_SHARE_ACHIEVEMENT||r->action==SOCIAL_SHARE_CLIP||r->action==SOCIAL_FINISH_GAME||r->action==SOCIAL_REPORT_KILL||r->action==SOCIAL_VOTE_STREAM||r->action==SOCIAL_VOTE_TAG||r->action==SOCIAL_SET_TAG_LOOK||r->action==SOCIAL_WEAR_TAG;
   if(error)copy(s->error,sizeof(s->error),message);
 }
 static void privacy_apply(social_snapshot* snapshot,unsigned value){
@@ -223,13 +284,14 @@ static void parse_directory_profile(social_service* s,struct mg_str item,social_
 #define N(field) mg_json_get_long(item,"$." field,0)
 #define T(field,out) jt(item,"$." field,out,sizeof(out))
 p->id=json_id(item,"$.id");T("name",p->name);trim_shown(p->name);T("handle",p->handle);T("server",p->server);
+    p->aka_count=0;for(int k=0;k<3;k++){char path[16];snprintf(path,sizeof(path),"$.aka[%d]",k);char* name=mg_json_get_str(item,path);if(!name)break;copy(p->aka[k],sizeof(p->aka[k]),name);mg_free(name);p->aka_count++;}
     mg_json_get_bool(item,"$.achievementsRevoked",&p->achievements_revoked);p->has_best_flags=score_flags_parse(item,"$.bestFlags",&p->best_flags);mg_json_get_bool(item,"$.online",&p->online);p->session_started=N("session");T("country",p->country);p->total_play_time=N("totalPlayTime");p->battledome_time=N("battleDomeTime");p->last_online=N("lastOnline");p->kills=N("kills");p->score=N("score");p->best_score=N("bestScore");p->total_kills=N("totalKills");p->best_kills=N("bestKills");p->deaths=N("deaths");p->battledome_kills=N("battleDomeKills");p->battledome_deaths=N("battleDomeDeaths");p->longest_session=N("longestSession");p->hidden_fields=N("hidden");p->active_team_id=N("activeTeam");
     p->active_changed=N("activeChanged");p->avatar_color[0]=.25f+(p->id%3)*.2f;p->avatar_color[1]=.4f;p->avatar_color[2]=.7f;
     for(int k=0;k<4;k++){char path[28];snprintf(path,sizeof(path),"$.decorations[%d]",k);p->decorations[k]=(int)mg_json_get_long(item,path,0);
       for(int j=0;j<2;j++){snprintf(path,sizeof(path),"$.decorationColors[%d][%d]",k,j);p->decoration_colors[k][j]=(int)mg_json_get_long(item,path,0);}
       snprintf(path,sizeof(path),"$.decorationIds[%d]",k);p->decoration_ids[k]=(int)mg_json_get_long(item,path,0);}
-    T("acceptedPolicy",p->accepted_policy);T("avatarGif",p->avatar_gif);T("banner",p->banner);T("bannerGif",p->banner_gif);T("bannerColor",p->banner_color);T("accent",p->accent);mg_json_get_bool(item,"$.bannerUseColor",&p->banner_use_color);T("snakeName",p->snake_name);T("banReason",p->ban_reason);p->ban_until=N("banUntil");p->ban_actor=N("banActor");{const social_profile* held=social_get_profile(&s->cache,p->id);p->has_avatar=kept_picture(s->state,item,"$.avatar",PICTURE_AVATAR,p->id,p->avatar,&p->avatar_hash,held&&held->has_avatar?held->avatar:NULL,held?held->avatar_hash:0,sizeof(p->avatar));}mg_json_get_bool(item,"$.friendTracking",&p->friend_tracking);mg_json_get_bool(item,"$.shareMilestones",&p->share_milestones);mg_json_get_bool(item,"$.botMode",&p->bot_mode);
-    mg_json_get_bool(item,"$.ready",&p->ready);mg_json_get_bool(item,"$.verified",&p->verified);mg_json_get_bool(item,"$.streamLinkRevoked",&p->stream_link_revoked);mg_json_get_bool(item,"$.noLinks",&p->no_links);mg_json_get_bool(item,"$.vip",&p->vip);mg_json_get_bool(item,"$.regionChampion",&p->region_champion);p->score_50k=(int)N("score50k");p->score_100k=(int)N("score100k");p->score_300k=(int)N("score300k");mg_json_get_bool(item,"$.globalChampion",&p->global_champion);p->dev_features=(unsigned)N("devFeatures");p->dm=(int)N("dm");if(p->dm<0||p->dm>SOCIAL_DM_NOBODY)p->dm=0;p->region=(int)N("region");if(p->region<0||p->region>=SOCIAL_REGIONS)p->region=0;
+    T("acceptedPolicy",p->accepted_policy);T("avatarGif",p->avatar_gif);T("banner",p->banner);T("bannerGif",p->banner_gif);T("bannerColor",p->banner_color);T("accent",p->accent);T("nameColor",p->name_color);mg_json_get_bool(item,"$.bannerUseColor",&p->banner_use_color);T("snakeName",p->snake_name);T("banReason",p->ban_reason);p->ban_until=N("banUntil");p->ban_actor=N("banActor");{const social_profile* held=social_get_profile(&s->cache,p->id);p->has_avatar=kept_picture(s->state,item,"$.avatar",PICTURE_AVATAR,p->id,p->avatar,&p->avatar_hash,held&&held->has_avatar?held->avatar:NULL,held?held->avatar_hash:0,sizeof(p->avatar));}mg_json_get_bool(item,"$.friendTracking",&p->friend_tracking);mg_json_get_bool(item,"$.shareMilestones",&p->share_milestones);mg_json_get_bool(item,"$.botMode",&p->bot_mode);
+    mg_json_get_bool(item,"$.ready",&p->ready);mg_json_get_bool(item,"$.verified",&p->verified);mg_json_get_bool(item,"$.streamLinkRevoked",&p->stream_link_revoked);mg_json_get_bool(item,"$.noLinks",&p->no_links);mg_json_get_bool(item,"$.vip",&p->vip);p->vip_glow=(int)N("vipGlow");p->vip_level=(int)N("vipLevel");mg_json_get_bool(item,"$.regionChampion",&p->region_champion);p->score_50k=(int)N("score50k");p->score_100k=(int)N("score100k");p->score_300k=(int)N("score300k");mg_json_get_bool(item,"$.globalChampion",&p->global_champion);p->dev_features=(unsigned)N("devFeatures");p->dm=(int)N("dm");if(p->dm<0||p->dm>SOCIAL_DM_NOBODY)p->dm=0;p->region=(int)N("region");if(p->region<0||p->region>=SOCIAL_REGIONS)p->region=0;
     T("event",p->event_server);p->signal=(int)N("signal");{double at=0;mg_json_get_num(item,"$.signalAt",&at);p->signal_at=(long long)at;}
     mg_json_get_bool(item,"$.incognito",&p->incognito);if(p->incognito){T("realSkin",p->real_skin);p->real_default_skin=N("realDefaultSkin");p->real_accessory=N("realAccessory");}T("twitch",p->twitch);T("youtube",p->youtube);p->community_role=N("communityRole");p->created_at=N("created");p->tag=N("tag");p->snake_id=N("snakeId");p->position_at=N("positionAt");
     // A Discord dummy's Discord information (backend chat_bridge_inbound.go).
@@ -364,7 +426,14 @@ static bool parse_partner_spectator(remote_state* r, struct mg_str json) {
   return true;
 }
 
-static bool parse_snapshot(social_service* s,struct mg_str json) {
+static void parse_market_asset(struct mg_str row,const char* path,social_market_asset* asset) {
+  struct mg_str value=mg_json_get_tok(row,path);
+  asset->kind=(int)mg_json_get_long(value,"$.kind",0);
+  jt(value,"$.amount",asset->amount,sizeof(asset->amount));
+  jt(value,"$.name",asset->name,sizeof(asset->name));
+}
+
+static bool parse_snapshot(social_service* s,struct mg_str json,int64_t interaction_now) {
   // One spare snapshot kept for good: a fresh 44 MB one per update made the game stutter for ~30 ms each time.
   static social_snapshot* spare;if(!spare)spare=malloc(sizeof(*spare));if(!spare)return false;social_snapshot* d=spare;memset(d,0,sizeof(*d));top_index_build(json);const char* limit_keys[]={"clan_picture","clan_banner","player_picture","player_banner","snake_tag"};for(int i=0;i<5;i++){char path[80];snprintf(path,sizeof(path),"$.uploadLimits.%s",limit_keys[i]);d->upload_limits[i]=(int)json_id(J(path));if(d->upload_limits[i]<=0)d->upload_limits[i]=(i==0||i==4)?262144:1048576;}
   jt(J("$.systemUpdate.id"),d->system_update_id,sizeof(d->system_update_id));d->system_update_until=(time_t)mg_json_get_long(J("$.systemUpdate.until"),0);
@@ -376,9 +445,29 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
   // Another account: the players fetched for the one before are not this one's to see.
   if(s->cache.self_id&&s->cache.self_id!=d->self_id)social_wanted_clear(&s->wanted);
   d->skin_total=(size_t)mg_json_get_long(J("$.skinTotal"),0);
-  jt(J("$.selfEmail"),d->self_email,sizeof(d->self_email));mg_json_get_bool(J("$.selfPassword"),&d->self_password);d->self_identifier_count=0;for(int k=0;k<3;k++){char path[32];snprintf(path,sizeof(path),"$.selfIdentifiers[%d]",k);char* name=mg_json_get_str(J(path));if(!name)break;copy(d->self_identifiers[k],sizeof(d->self_identifiers[k]),name);mg_free(name);d->self_identifier_count++;}mg_json_get_bool(J("$.emailEnabled"),&d->email_enabled);mg_json_get_bool(J("$.expiryEnabled"),&d->expiry_enabled);
+  jt(J("$.selfEmail"),d->self_email,sizeof(d->self_email));mg_json_get_bool(J("$.selfPassword"),&d->self_password);d->self_identifier_count=0;for(int k=0;k<3;k++){char path[32];snprintf(path,sizeof(path),"$.selfIdentifiers[%d]",k);char* name=mg_json_get_str(J(path));if(!name)break;copy(d->self_identifiers[k],sizeof(d->self_identifiers[k]),name);mg_free(name);d->self_identifier_count++;}d->self_identifier_exact=0;for(int k=0;k<8;k++){char path[40];snprintf(path,sizeof(path),"$.selfIdentifiersExact[%d]",k);char* name=mg_json_get_str(J(path));if(!name)break;for(int i=0;i<d->self_identifier_count;i++)if(!strcmp(d->self_identifiers[i],name))d->self_identifier_exact|=1u<<i;mg_free(name);}
+  d->self_locked_count=0;for(int k=0;k<8;k++){char path[40];snprintf(path,sizeof(path),"$.selfLockedNames[%d]",k);char* name=mg_json_get_str(J(path));if(!name)break;copy(d->self_locked[k],sizeof(d->self_locked[k]),name);mg_free(name);d->self_locked_count++;}{double v=0;d->away_games=mg_json_get_num(J("$.away.games"),&v)?(int)v:0;d->away_total=mg_json_get_num(J("$.away.total"),&v)?(long long)v:0;d->away_best=mg_json_get_num(J("$.away.best"),&v)?(int)v:0;
+   d->away_list_count=0;for(int k=0;k<(int)(sizeof(d->away_list)/sizeof(d->away_list[0]));k++){char path[48];snprintf(path,sizeof(path),"$.away.list[%d].t",k);if(!mg_json_get_num(J(path),&v))break;
+     d->away_list[k].at=(time_t)v;snprintf(path,sizeof(path),"$.away.list[%d].score",k);d->away_list[k].score=mg_json_get_num(J(path),&v)?(int)v:0;
+     snprintf(path,sizeof(path),"$.away.list[%d].ip",k);jt(J(path),d->away_list[k].ip,sizeof(d->away_list[k].ip));snprintf(path,sizeof(path),"$.away.list[%d].nick",k);jt(J(path),d->away_list[k].nick,sizeof(d->away_list[k].nick));d->away_list_count=k+1;}}mg_json_get_bool(J("$.emailEnabled"),&d->email_enabled);mg_json_get_bool(J("$.expiryEnabled"),&d->expiry_enabled);
   jt(J("$.policy.version"),d->policy_version,sizeof(d->policy_version));jt_document(J("$.policy.text"),d->policy_text,sizeof(d->policy_text));d->staff_online=mg_json_get_long(J("$.staffOnline"),0);d->chat_assistant=(social_id)mg_json_get_long(J("$.chatAssistant"),0);
   struct mg_str item;if(s->state){remote_state* r=s->state;r->full_snapshot=false;r->need[0]=0;r->need_count=0;r->cache_reads=0;r->reads_left=false;}
+  mg_json_get_bool(J("$.interactionReady"),&d->interaction_ready);
+  if(interaction_now>0) {
+    jt(J("$.interaction.server"),d->interaction_server,sizeof(d->interaction_server));
+    d->interaction_snake=json_id(J("$.interaction.snake"));
+    d->interaction_session=(int64_t)mg_json_get_long(J("$.interaction.session"),0);
+    uint64_t received=mg_millis();
+    LOOP("interaction.reactions",SOCIAL_INTERACTION_REACTIONS)
+      double sent=0;
+      if(!mg_json_get_num(item,"$.at",&sent))continue;
+      double remaining=SOCIAL_INTERACTION_DURATION_MS-(interaction_now-sent);
+      if(!(remaining>0&&remaining<=SOCIAL_INTERACTION_DURATION_MS))continue;
+      d->interactions[d->interaction_count++]=(social_interaction_reaction){
+        .snake=json_id(item,"$.snake"),.kind=(int)N("kind"),.expires=received+(uint64_t)remaining,.sticker=json_id(item,"$.sticker")};
+      {social_interaction_reaction* r=&d->interactions[d->interaction_count-1];jt(item,"$.hash",r->hash,sizeof(r->hash));mg_json_get_bool(item,"$.animated",&r->animated);}
+    }
+  }
   LOOP("users",SOCIAL_USERS)
     social_profile* p=&d->users[d->user_count++];parse_directory_profile(s,item,p);
   }
@@ -388,7 +477,7 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
     social_team* t=&d->teams[d->team_count++];t->id=N("id");T("name",t->name);T("tag",t->tag);T("skin",t->skin);T("bannerColor",t->banner_color);mg_json_get_bool(item,"$.bannerUseColor",&t->banner_use_color);mg_json_get_bool(item,"$.membersCanInvite",&t->members_can_invite);
     long tag_color=mg_json_get_long(item,"$.tagColor",-1);t->has_tag_color=tag_color>=0&&tag_color<=16777215;t->tag_color=t->has_tag_color?(uint32_t)tag_color:0xc0badb;
     {const social_team* held=social_get_team(&s->cache,t->id);t->has_icon=kept_picture(s->state,item,"$.icon",PICTURE_ICON,t->id,t->icon,&t->icon_hash,held&&held->has_icon?held->icon:NULL,held?held->icon_hash:0,sizeof(t->icon));t->has_banner=kept_picture(s->state,item,"$.banner",PICTURE_BANNER,t->id,t->banner,&t->banner_hash,held&&held->has_banner?held->banner:NULL,held?held->banner_hash:0,sizeof(t->banner));}
-    mg_json_get_bool(item,"$.private",&t->private_clan);mg_json_get_bool(item,"$.hideMembers",&t->hide_members);T("trackTags",t->track_tags);mg_json_get_bool(item,"$.tagBracket",&t->tag_bracket);t->track_bracket=N("trackBracket");T("claimedTag",t->claimed_tag);T("claimedName",t->claimed_name);mg_json_get_bool(item,"$.revealInsights",&t->reveal_insights);t->region=N("region");mg_json_get_bool(item,"$.pending",&t->pending_review);t->owner=N("owner");t->member_count=N("memberCount");t->stash=N("stash");{double half=-1;mg_json_get_num(item,"$.stashHalf",&half);if(half>=0)t->stash=half/2;}t->slots=N("slots");t->member_limit=N("memberLimit");
+    mg_json_get_bool(item,"$.private",&t->private_clan);mg_json_get_bool(item,"$.hideMembers",&t->hide_members);T("trackTags",t->track_tags);mg_json_get_bool(item,"$.tagBracket",&t->tag_bracket);t->track_bracket=N("trackBracket");T("claimedTag",t->claimed_tag);T("claimedName",t->claimed_name);mg_json_get_bool(item,"$.revealInsights",&t->reveal_insights);mg_json_get_bool(item,"$.publicCards",&t->public_cards);t->region=N("region");mg_json_get_bool(item,"$.pending",&t->pending_review);t->owner=N("owner");t->member_count=N("memberCount");t->stash=N("stash");{double half=-1;mg_json_get_num(item,"$.stashHalf",&half);if(half>=0)t->stash=half/2;}t->slots=N("slots");t->member_limit=N("memberLimit");
     t->event_pause_hours=N("eventPauseHours");{double at=0;mg_json_get_num(item,"$.nextEventAt",&at);t->next_event_at=(long long)at;}
     t->skin_count=0;t->skin_limit=N("skinLimit");if(t->skin_limit<1)t->skin_limit=1;
     for(int k=0;k<5;k++){char path[32];snprintf(path,sizeof(path),"$.skins[%d]",k);jt(item,path,t->skins[k],sizeof(t->skins[k]));if(!t->skins[k][0])break;t->skin_count=k+1;}
@@ -494,6 +583,7 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
     {struct mg_str card=mg_json_get_tok(item,"$.config");if(card.len){jt(card,"$.hash",m->config_card.hash,sizeof(m->config_card.hash));jt(card,"$.name",m->config_card.name,sizeof(m->config_card.name));}}
     {struct mg_str card=mg_json_get_tok(item,"$.skin");if(card.len){jt(card,"$.code",m->skin_card.code,sizeof(m->skin_card.code));jt(card,"$.name",m->skin_card.name,sizeof(m->skin_card.name));m->skin_card.accessory=(int)mg_json_get_long(card,"$.accessory",0);m->skin_card.users=(int)mg_json_get_long(card,"$.users",0);m->skin_card.likes=(int)mg_json_get_long(card,"$.likes",0);m->skin_card.item=(social_id)mg_json_get_long(card,"$.item",0);m->skin_card.author=(social_id)mg_json_get_long(card,"$.author",0);}}
     {struct mg_str card=mg_json_get_tok(item,"$.partyView");if(card.len){m->party_card.id=json_id(card,"$.id");m->party_card.host=json_id(card,"$.host");m->party_card.count=(int)mg_json_get_long(card,"$.count",0);m->party_card.limit=(int)mg_json_get_long(card,"$.limit",0);jt(card,"$.state",m->party_card.state,sizeof(m->party_card.state));jt(card,"$.server",m->party_card.server,sizeof(m->party_card.server));jt(card,"$.following",m->party_card.following,sizeof(m->party_card.following));jt(card,"$.platform",m->party_card.platform,sizeof(m->party_card.platform));mg_json_get_bool(card,"$.musicRoom",&m->party_card.music_room);}}
+    {struct mg_str card=mg_json_get_tok(item,"$.musicView");if(card.len){m->music_card.id=json_id(card,"$.id");m->music_card.host=json_id(card,"$.host");m->music_card.listeners=(int)mg_json_get_long(card,"$.listeners",0);m->music_card.limit=(int)mg_json_get_long(card,"$.limit",0);jt(card,"$.state",m->music_card.state,sizeof(m->music_card.state));jt(card,"$.name",m->music_card.name,sizeof(m->music_card.name));jt(card,"$.title",m->music_card.title,sizeof(m->music_card.title));jt(card,"$.hostHandle",m->music_card.host_handle,sizeof(m->music_card.host_handle));mg_json_get_bool(card,"$.inside",&m->music_card.inside);}}
     {struct mg_str last=mg_json_get_tok(item,"$.lastReact");if(last.len){m->last_react.user=json_id(last,"$.user");jt(last,"$.emoji",m->last_react.emoji,sizeof(m->last_react.emoji));m->last_react.at=(time_t)mg_json_get_long(last,"$.at",0);}}
     jt(item,"$.effect",m->effect,sizeof(m->effect));jt(item,"$.lang",m->lang,sizeof(m->lang));m->edited=(time_t)N("edited");m->censor_count=social_parse_censor(item,m->text,m->censor,SOCIAL_CENSORED);
     {struct mg_str quote=mg_json_get_tok(item,"$.reply");if(quote.len){m->reply.id=json_id(quote,"$.id");m->reply.sender=json_id(quote,"$.sender");jt(quote,"$.kind",m->reply.kind,sizeof(m->reply.kind));jt(quote,"$.text",m->reply.text,sizeof(m->reply.text));mg_json_get_bool(quote,"$.deleted",&m->reply.deleted);m->reply.censor_count=social_parse_censor(quote,m->reply.text,m->reply.censor,SOCIAL_CENSORED);}}
@@ -553,9 +643,9 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
   // The clan-only ones come in a list of their own (backend clan_decorations.go), into the same array.
 #define DECORATION_ITEM \
     social_decoration* x=&d->decorations[d->decoration_count++]; \
-    *x=(social_decoration){.id=N("id"),.category=N("category"),.variant=N("template"),.currency=N("currency"),.price=N("price"),.requirement=N("requirement"),.target=N("target"),.tier=N("tier")}; \
+    *x=(social_decoration){.id=N("id"),.category=N("category"),.variant=N("template"),.currency=N("currency"),.price=N("price"),.requirement=N("requirement"),.target=N("target"),.tier=N("tier"),.clan_price=N("clanPrice")}; \
     x->palette[0]=(int)mg_json_get_long(item,"$.palette[0]",0);x->palette[1]=(int)mg_json_get_long(item,"$.palette[1]",0); \
-    T("name",x->name);mg_json_get_bool(item,"$.available",&x->available);mg_json_get_bool(item,"$.canBuy",&x->can_buy);mg_json_get_bool(item,"$.designed",&x->designed);
+    T("name",x->name);mg_json_get_bool(item,"$.available",&x->available);mg_json_get_bool(item,"$.canBuy",&x->can_buy);mg_json_get_bool(item,"$.designed",&x->designed);mg_json_get_bool(item,"$.vipLocked",&x->vip_locked);
   LOOP("decorations",SOCIAL_DECORATIONS) DECORATION_ITEM }
   {size_t players=d->decoration_count;LOOP("clanDecorations",SOCIAL_DECORATIONS-players) DECORATION_ITEM }}
 #undef DECORATION_ITEM
@@ -574,6 +664,27 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
       for(size_t i=0;i<d->decoration_count;i++)if(d->decorations[i].id==id){d->decorations[i].count=N("count");d->decorations[i].fresh=N("new");break;}
     }
   }
+  {struct mg_str market=top_value(json,"$.market");social_market* m=&d->market;
+   m->ready=market.len>0;m->tab=(int)mg_json_get_long(market,"$.tab",-1);m->page=(int)mg_json_get_long(market,"$.page",0);
+   m->own=(int)mg_json_get_long(market,"$.own",0);m->limit=(int)mg_json_get_long(market,"$.limit",3);m->unread=(int)mg_json_get_long(market,"$.unread",0);m->updates=(int)mg_json_get_long(market,"$.updates",0);
+   mg_json_get_bool(market,"$.more",&m->more);}
+  LOOP("market.listings",SOCIAL_MARKET_PAGE)
+    social_market_listing* l=&d->market.listings[d->market.listing_count++];
+    l->id=json_id(item,"$.id");l->seller=json_id(item,"$.seller");
+    double at=0;mg_json_get_num(item,"$.start",&at);l->start=(time_t)at;
+    at=0;mg_json_get_num(item,"$.end",&at);l->end=(time_t)at;
+    social_id leader=json_id(item,"$.leader");l->leading=leader==d->self_id;
+    jt(item,"$.owner",l->owner,sizeof(l->owner));jt(item,"$.bid",l->bid,sizeof(l->bid));l->has_bid=l->bid[0]&&strcmp(l->bid,"0")!=0;mg_json_get_bool(item,"$.starred",&l->starred);
+    parse_market_asset(item,"$.give",&l->give);parse_market_asset(item,"$.want",&l->want);
+  }
+  LOOP("market.events",SOCIAL_MARKET_PAGE)
+    social_market_event* e=&d->market.events[d->market.event_count++];
+    e->id=json_id(item,"$.id");mg_json_get_bool(item,"$.review",&e->review);mg_json_get_bool(item,"$.withdraw",&e->withdraw);
+    mg_json_get_bool(item,"$.new",&e->fresh);mg_json_get_bool(item,"$.sold",&e->sold);mg_json_get_bool(item,"$.bought",&e->bought);
+    {double at=0;mg_json_get_num(item,"$.at",&at);e->at=(time_t)at;}
+    jt(item,"$.handle",e->handle,sizeof(e->handle));jt(item,"$.status",e->status,sizeof(e->status));jt(item,"$.reason",e->reason,sizeof(e->reason));
+    parse_market_asset(item,"$.give",&e->give);parse_market_asset(item,"$.want",&e->want);
+  }
   LOOP("gifts",SOCIAL_GIFTS)
     social_gift* g=&d->gifts[d->gift_count++];*g=(social_gift){.id=N("id"),.sender_id=N("sender"),.kind=(int)N("kind"),.each=(int)N("each"),.claims=(int)N("claims"),.left=(int)N("left"),.created_at=N("created"),.expires_at=N("expires")};
     T("decorationName",g->decoration_name);g->can_claim=true;mg_json_get_bool(item,"$.canClaim",&g->can_claim);
@@ -583,20 +694,56 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
   {social_wallet* w=&d->wallet;mg_json_get_num(J("$.wallet.clanPoints"),&w->clan_points);mg_json_get_num(J("$.wallet.clanPointsEarned"),&w->clan_points_earned);
     for(int k=0;k<3;k++){char path[40];snprintf(path,sizeof(path),"$.wallet.vip[%d]",k);w->vip[k]=(int)mg_json_get_long(J(path),0);snprintf(path,sizeof(path),"$.wallet.vipCost[%d]",k);w->vip_cost[k]=(int)mg_json_get_long(J(path),0);}
     w->vip_until=(time_t)mg_json_get_long(J("$.wallet.vipUntil"),0);mg_json_get_bool(J("$.wallet.vipPermanent"),&w->vip_permanent);
+    {struct mg_str v=mg_json_get_tok(J("$.wallet.vipLevel"));memset(&w->vip_level,0,sizeof(w->vip_level));
+     if(v.len){w->vip_level.known=true;
+      w->vip_level.level=(int)mg_json_get_long(v,"$.level",0);w->vip_level.points=(int)mg_json_get_long(v,"$.points",0);w->vip_level.next=(int)mg_json_get_long(v,"$.next",0);
+      w->vip_level.week=(int)mg_json_get_long(v,"$.week",0);w->vip_level.week_cap=(int)mg_json_get_long(v,"$.weekCap",0);w->vip_level.bank=(int)mg_json_get_long(v,"$.bank",0);
+      w->vip_level.seen=(int)mg_json_get_long(v,"$.seen",0);w->vip_level.point_time=(int)mg_json_get_long(v,"$.pointTime",0);mg_json_get_bool(v,"$.dailyReady",&w->vip_level.daily_ready);
+      w->vip_level.week_end=(time_t)mg_json_get_long(v,"$.weekEnd",0);w->vip_level.day_end=(time_t)mg_json_get_long(v,"$.dayEnd",0);
+      for(int k=0;k<7;k++){char path[24];snprintf(path,sizeof(path),"$.passes[%d]",k);w->vip_level.passes[k]=(int)mg_json_get_long(v,path,0);}
+      {static const int old_points[3]={60,200,1500};for(int k=0;k<3;k++){char path[24];snprintf(path,sizeof(path),"$.packPoints[%d]",k);w->vip_level.pack_points[k]=(int)mg_json_get_long(v,path,old_points[k]);}}
+      // The ladder and the daily chest (2026-12-05); backends from before send neither: the old ladder, no chest table.
+      {static const int old_ladder[7]={60,300,900,2250,3600,5400,8000};mg_json_get_bool(v,"$.uncapped",&w->vip_level.uncapped);
+       for(int k=0;k<7;k++){char path[40];snprintf(path,sizeof(path),"$.ladder[%d]",k);w->vip_level.ladder[k]=(int)mg_json_get_long(v,path,old_ladder[k]);
+        snprintf(path,sizeof(path),"$.daily.squares[%d]",k);w->vip_level.daily_squares[k]=(int)mg_json_get_long(v,path,0);
+        for(int r=0;r<4;r++){snprintf(path,sizeof(path),"$.daily.odds[%d][%d]",k,r);w->vip_level.daily_odds[k][r]=(int)mg_json_get_long(v,path,0);}
+        for(int r=0;r<2;r++){snprintf(path,sizeof(path),"$.daily.scales[%d][%d]",k,r);w->vip_level.daily_scales[k][r]=(int)mg_json_get_long(v,path,0);}}}
+      for(int k=0;k<7;k++){char path[24];snprintf(path,sizeof(path),"$.sets[%d]",k);struct mg_str set=mg_json_get_tok(v,path);if(!set.len)break;
+        int l=(int)mg_json_get_long(set,"$.level",0);if(l<1||l>7)continue;w->vip_level.set_known=true;w->vip_level.set_price[l]=(int)mg_json_get_long(set,"$.price",0);mg_json_get_bool(set,"$.owned",&w->vip_level.set_owned[l]);}
+      for(int k=0;k<7;k++){char path[24];snprintf(path,sizeof(path),"$.passPrices[%d]",k);w->vip_level.pass_price[k+1]=(int)mg_json_get_long(v,path,0);}
+      for(int k=0;k<4;k++){char path[48];snprintf(path,sizeof(path),"$.stickerPacks[%d]",k);struct mg_str pack=mg_json_get_tok(v,path);if(!pack.len)break;
+        social_sticker_pack* p=&w->vip_level.packs[w->vip_level.pack_count++];p->level=(int)mg_json_get_long(pack,"$.level",0);p->price=(int)mg_json_get_long(pack,"$.price",0);mg_json_get_bool(pack,"$.owned",&p->owned);
+        for(int i=0;i<4;i++){snprintf(path,sizeof(path),"$.stickers[%d]",i);struct mg_str st=mg_json_get_tok(pack,path);if(!st.len)break;social_sticker* x=&p->stickers[p->count++];
+          x->id=json_id(st,"$.id");x->owner=json_id(st,"$.owner");jt(st,"$.name",x->name,sizeof(x->name));jt(st,"$.hash",x->hash,sizeof(x->hash));mg_json_get_bool(st,"$.animated",&x->animated);}}}}
     w->received=(int)mg_json_get_long(J("$.wallet.received"),0);w->receive_limit=(int)mg_json_get_long(J("$.wallet.receiveLimit"),0);w->sponsored_left=(int)mg_json_get_long(J("$.wallet.sponsoredLeft"),0);w->sponsored_vip_left=(int)mg_json_get_long(J("$.wallet.sponsoredVipLeft"),0);
     w->tag_slots=(int)mg_json_get_long(J("$.wallet.tagSlots"),1);w->tag_slots_bought=(int)mg_json_get_long(J("$.wallet.tagSlotsBought"),0);w->tag_slots_max=(int)mg_json_get_long(J("$.wallet.tagSlotsMax"),1);w->tag_slot_cost=(int)mg_json_get_long(J("$.wallet.tagSlotCost"),0);mg_json_get_bool(J("$.wallet.tagSlotsBuy"),&w->tag_slots_buy);w->tag_slot_items=(int)mg_json_get_long(J("$.wallet.tagSlotItems"),0);
     for(int k=0;k<4;k++){char path[40];snprintf(path,sizeof(path),"$.wallet.newItems[%d]",k);w->new_items[k]=(int)mg_json_get_long(J(path),0);}
     for(int k=0;k<SOCIAL_CHEST_KINDS;k++)for(int t=0;t<4;t++){char path[48];snprintf(path,sizeof(path),"$.wallet.chests[%d][%d]",k,t);w->chests[k][t]=(int)mg_json_get_long(J(path),0);snprintf(path,sizeof(path),"$.wallet.chestCost[%d][%d]",k,t);w->chest_cost[k][t]=(int)mg_json_get_long(J(path),0);}
     {struct mg_str info=mg_json_get_tok(J("$.wallet.chestInfo"));social_chest_info* c=&w->chest_info;memset(c,0,sizeof(*c));
      if(info.len){c->known=true;c->vip_points=(int)mg_json_get_long(info,"$.vipPoints",0);c->jackpot_scales=(int)mg_json_get_long(info,"$.jackpotScales",0);
-      for(int t=0;t<4;t++){char path[40];snprintf(path,sizeof(path),"$.rolls[%d]",t);c->rolls[t]=(int)mg_json_get_long(info,path,1);snprintf(path,sizeof(path),"$.floor[%d]",t);c->floor[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.hit[%d]",t);c->hit[t]=(int)mg_json_get_long(info,path,1000);snprintf(path,sizeof(path),"$.ultra[%d]",t);c->ultra[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.vipUltra[%d]",t);c->vip_ultra[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.coinJackpot[%d]",t);c->coin_jackpot[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.coinHit[%d]",t);c->coin_hit[t]=(int)mg_json_get_long(info,path,0);
+      for(int t=0;t<4;t++){char path[40];snprintf(path,sizeof(path),"$.rolls[%d]",t);c->rolls[t]=(int)mg_json_get_long(info,path,1);snprintf(path,sizeof(path),"$.floor[%d]",t);c->floor[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.hit[%d]",t);c->hit[t]=(int)mg_json_get_long(info,path,1000);snprintf(path,sizeof(path),"$.ultra[%d]",t);c->ultra[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.vipUltra[%d]",t);c->vip_ultra[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.vipLegendary[%d]",t);c->vip_legendary[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.vipMythic[%d]",t);c->vip_mythic[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.coinJackpot[%d]",t);c->coin_jackpot[t]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.coinHit[%d]",t);c->coin_hit[t]=(int)mg_json_get_long(info,path,0);
        for(int r=0;r<4;r++){snprintf(path,sizeof(path),"$.odds[%d][%d]",t,r);c->odds[t][r]=(int)mg_json_get_long(info,path,0);snprintf(path,sizeof(path),"$.packOdds[%d][%d]",t,r);c->pack_odds[t][r]=(int)mg_json_get_long(info,path,0);}
        for(int k=0;k<2;k++){snprintf(path,sizeof(path),"$.coins[%d][%d]",t,k);c->coins[t][k]=(int)mg_json_get_long(info,path,0);}}}}
     for(int t=0;t<4;t++){char path[40];snprintf(path,sizeof(path),"$.wallet.chestBought[%d]",t);w->chest_bought[t]=(int)mg_json_get_long(J(path),0);snprintf(path,sizeof(path),"$.wallet.chestLimit[%d]",t);w->chest_limit[t]=(int)mg_json_get_long(J(path),0);}
+    for(int t=0;t<4;t++){char path[40];snprintf(path,sizeof(path),"$.wallet.chestResetCost[%d]",t);w->chest_reset_cost[t]=(int)mg_json_get_long(J(path),0);}
     for(int k=0;k<SOCIAL_CHEST_KINDS;k++)for(int t=0;t<4;t++){char path[56];snprintf(path,sizeof(path),"$.wallet.chestKindBought[%d][%d]",k,t);w->chest_kind_bought[k][t]=(int)mg_json_get_long(J(path),0);snprintf(path,sizeof(path),"$.wallet.chestKindLimit[%d][%d]",k,t);w->chest_kind_limit[k][t]=(int)mg_json_get_long(J(path),0);}
     w->chest_free=false;mg_json_get_bool(J("$.wallet.chestFree"),&w->chest_free);w->chest_day_end=(time_t)mg_json_get_long(J("$.wallet.chestDayEnd"),0);
+    for(int k=0;k<SOCIAL_CHEST_KINDS;k++){char path[56];snprintf(path,sizeof(path),"$.wallet.chestGuaranteeRarity[%d]",k);w->chest_guarantee_rarity[k]=(int)mg_json_get_long(J(path),0);
+      for(int t=0;t<4;t++){snprintf(path,sizeof(path),"$.wallet.chestPity[%d][%d]",k,t);w->chest_pity[k][t]=(int)mg_json_get_long(J(path),0);}}
+    for(int t=0;t<4;t++){char path[48];snprintf(path,sizeof(path),"$.wallet.chestGuaranteeEvery[%d]",t);w->chest_guarantee_every[t]=(int)mg_json_get_long(J(path),0);snprintf(path,sizeof(path),"$.wallet.choiceCrates[%d]",t);w->choice_crates[t]=(int)mg_json_get_long(J(path),0);
+      w->choice_option_count[t]=0;snprintf(path,sizeof(path),"$.wallet.choiceOptions[%d]",t);struct mg_str list=mg_json_get_tok(J(path));int offset=0;struct mg_str key,item;
+      while(list.len&&(offset=mg_json_next(list,offset,&key,&item))>0&&w->choice_option_count[t]<SOCIAL_CHOICE_OPTIONS){social_chest_reward* x=&w->choice_options[t][w->choice_option_count[t]++];memset(x,0,sizeof(*x));
+        x->kind=(int)mg_json_get_long(item,"$.kind",0);x->amount=(int)mg_json_get_long(item,"$.amount",0);x->rarity=(int)mg_json_get_long(item,"$.rarity",0);}}
+    {w->chest_winner_count=0;struct mg_str list=mg_json_get_tok(J("$.wallet.chestWinners"));int offset=0;struct mg_str key,item;
+     while(list.len&&(offset=mg_json_next(list,offset,&key,&item))>0&&w->chest_winner_count<SOCIAL_CHEST_WINNERS){social_chest_winner* x=&w->chest_winners[w->chest_winner_count++];memset(x,0,sizeof(*x));
+       x->user=json_id(item,"$.user");jt(item,"$.name",x->name,sizeof(x->name));x->kind=(int)mg_json_get_long(item,"$.kind",0);x->tier=(int)mg_json_get_long(item,"$.tier",0);x->rarity=(int)mg_json_get_long(item,"$.rarity",0);
+       x->item=(int)mg_json_get_long(item,"$.item",0);x->amount=(int)mg_json_get_long(item,"$.amount",0);x->at=(time_t)mg_json_get_long(item,"$.at",0);}}
     {struct mg_str top=mg_json_get_tok(J("$.wallet.topUp"));social_top_up* u=&w->top_up;u->known=top.len>0;u->day_count=u->month_count=0;u->claim.item_count=0;
-     if(top.len){u->day_spent=(int)mg_json_get_long(top,"$.daySpent",0);u->month_spent=(int)mg_json_get_long(top,"$.monthSpent",0);u->chest_kind=(int)mg_json_get_long(top,"$.chestKind",SOCIAL_CHEST_PACK);
+     if(top.len){u->day_spent=(int)mg_json_get_long(top,"$.daySpent",0);u->month_spent=(int)mg_json_get_long(top,"$.monthSpent",0);u->chest_kind=(int)mg_json_get_long(top,"$.chestKind",SOCIAL_CHEST_PACK);u->choice=false;mg_json_get_bool(top,"$.choice",&u->choice);
+      {struct mg_str board=mg_json_get_tok(top,"$.board");u->board_known=board.len>0;static const char* const lists[3]={"$.today","$.month","$.total"};
+       for(int b=0;b<3;b++){u->board_count[b]=0;struct mg_str list=board.len?mg_json_get_tok(board,lists[b]):(struct mg_str){0};int offset=0;struct mg_str key,item;
+        while(list.len&&(offset=mg_json_next(list,offset,&key,&item))>0&&u->board_count[b]<SOCIAL_TOP_UP_LEADERS){social_top_up_leader* x=&u->board[b][u->board_count[b]++];memset(x,0,sizeof(*x));
+         x->user=json_id(item,"$.user");jt(item,"$.name",x->name,sizeof(x->name));x->spent=(int)mg_json_get_long(item,"$.spent",0);}}}
       u->day_claimed=(unsigned)mg_json_get_long(top,"$.dayClaimed",0);u->month_claimed=(unsigned)mg_json_get_long(top,"$.monthClaimed",0);u->day_end=(time_t)mg_json_get_long(top,"$.dayEnd",0);u->month_end=(time_t)mg_json_get_long(top,"$.monthEnd",0);
       for(int m=0;m<2;m++){struct mg_str list=mg_json_get_tok(top,m?"$.monthly":"$.daily");int offset=0;struct mg_str key,item;social_top_up_step* steps=m?u->month:u->day;int* count=m?&u->month_count:&u->day_count;
        while(list.len&&(offset=mg_json_next(list,offset,&key,&item))>0&&*count<SOCIAL_TOP_UP_STEPS){social_top_up_step* s=&steps[(*count)++];memset(s,0,sizeof(*s));
@@ -609,15 +756,21 @@ static bool parse_snapshot(social_service* s,struct mg_str json) {
         x->kind=(int)mg_json_get_long(item,"$.kind",0);x->amount=(int)mg_json_get_long(item,"$.amount",0);x->rarity=(int)mg_json_get_long(item,"$.rarity",0);mg_json_get_bool(item,"$.dup",&x->dup);}}}}
     {struct mg_str open=mg_json_get_tok(J("$.wallet.chestOpen"));social_chest_open* o=&w->chest_open;o->seq=0;o->item_count=0;
      if(open.len){o->seq=(int)mg_json_get_long(open,"$.seq",0);o->kind=(int)mg_json_get_long(open,"$.kind",0);o->tier=(int)mg_json_get_long(open,"$.tier",0);o->count=(int)mg_json_get_long(open,"$.count",0);
+      o->daily=(int)mg_json_get_long(open,"$.daily",0);o->squares=(int)mg_json_get_long(open,"$.squares",0);
       struct mg_str list=mg_json_get_tok(open,"$.items");int offset=0;struct mg_str key,item;
       while(list.len&&(offset=mg_json_next(list,offset,&key,&item))>0&&o->item_count<SOCIAL_CHEST_ITEMS){social_chest_reward* x=&o->items[o->item_count++];
-       *x=(social_chest_reward){.kind=(int)mg_json_get_long(item,"$.kind",0),.amount=(int)mg_json_get_long(item,"$.amount",1),.rarity=(int)mg_json_get_long(item,"$.rarity",0),.chest=(int)mg_json_get_long(item,"$.chest",0)};mg_json_get_bool(item,"$.dup",&x->dup);mg_json_get_bool(item,"$.miss",&x->miss);}}}}
+       *x=(social_chest_reward){.kind=(int)mg_json_get_long(item,"$.kind",0),.amount=(int)mg_json_get_long(item,"$.amount",1),.rarity=(int)mg_json_get_long(item,"$.rarity",0),.chest=(int)mg_json_get_long(item,"$.chest",0)};mg_json_get_bool(item,"$.dup",&x->dup);mg_json_get_bool(item,"$.miss",&x->miss);mg_json_get_bool(item,"$.sure",&x->sure);}}}}
   {struct mg_str quests=mg_json_get_tok(J("$.quests"));social_quests* q=&d->quests;if(quests.len){q->known=true;
     mg_json_get_bool(quests,"$.eligible",&q->eligible);mg_json_get_bool(quests,"$.swapped",&q->swapped);mg_json_get_bool(quests,"$.allDone",&q->all_done);q->streak=(int)mg_json_get_long(quests,"$.streak",0);
     mg_json_get_num(quests,"$.allBonus",&q->all_bonus);mg_json_get_num(quests,"$.streakBonus",&q->streak_bonus);q->day_ends=(time_t)mg_json_get_long(quests,"$.dayEnds",0);q->week_ends=(time_t)mg_json_get_long(quests,"$.weekEnds",0);
-    for(int list=0;list<2;list++){social_quest* out=list?q->weekly:q->daily;size_t* count=list?&q->weekly_count:&q->daily_count;size_t most=list?SOCIAL_WEEKLY_KINDS:3;
+    q->day_points=(int)mg_json_get_long(quests,"$.dayPoints",0);q->all_points=(int)mg_json_get_long(quests,"$.allPoints",0);mg_json_get_num(quests,"$.achScales",&q->ach_scales);
+    for(int t=0;t<4;t++){char path[24];snprintf(path,sizeof(path),"$.achTiers[%d]",t);mg_json_get_num(quests,path,&q->ach_tiers[t]);}
+    for(size_t k=0;k<SOCIAL_QUEST_CHESTS;k++){char path[32];snprintf(path,sizeof(path),"$.dayChests[%zu]",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
+      social_quest_chest* c=&q->chests[q->chest_count++];*c=(social_quest_chest){.points=(int)mg_json_get_long(e,"$.points",0),.scales=(int)mg_json_get_long(e,"$.scales",0),.chest=(int)mg_json_get_long(e,"$.chest",0),.kind=(int)mg_json_get_long(e,"$.kind",0)};mg_json_get_bool(e,"$.claimed",&c->claimed);}
+    for(int list=0;list<2;list++){social_quest* out=list?q->weekly:q->daily;size_t* count=list?&q->weekly_count:&q->daily_count;size_t most=list?SOCIAL_WEEKLY_KINDS:SOCIAL_DAILY_QUESTS;
       for(size_t k=0;k<most;k++){char path[40];snprintf(path,sizeof(path),"$.%s[%zu]",list?"weekly":"daily",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
-        social_quest* x=&out[(*count)++];x->kind=(int)mg_json_get_long(e,"$.kind",0);x->progress=(int)mg_json_get_long(e,"$.progress",0);x->target=(int)mg_json_get_long(e,"$.target",1);mg_json_get_num(e,"$.points",&x->points);mg_json_get_bool(e,"$.done",&x->done);}}
+        social_quest* x=&out[(*count)++];x->kind=(int)mg_json_get_long(e,"$.kind",0);x->progress=(int)mg_json_get_long(e,"$.progress",0);x->target=(int)mg_json_get_long(e,"$.target",1);mg_json_get_num(e,"$.points",&x->points);mg_json_get_bool(e,"$.done",&x->done);
+        x->day=(int)mg_json_get_long(e,"$.day",0);mg_json_get_bool(e,"$.claim",&x->claim);mg_json_get_bool(e,"$.claimed",&x->claimed);mg_json_get_bool(e,"$.fixed",&x->fixed);}}
     for(size_t k=0;k<SOCIAL_MILESTONE_KINDS;k++){char path[40];snprintf(path,sizeof(path),"$.milestones[%zu]",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
       social_milestone_quest* m=&q->milestones[q->milestone_count++];m->kind=(int)mg_json_get_long(e,"$.kind",0);m->tier=(int)mg_json_get_long(e,"$.tier",0);{double v=0;mg_json_get_num(e,"$.value",&v);m->value=(long long)v;}
       for(int t=0;t<4;t++){char sub[24];snprintf(sub,sizeof(sub),"$.targets[%d]",t);struct mg_str target=mg_json_get_tok(e,sub);if(!target.len)break;double v=0;mg_json_get_num(e,sub,&v);m->targets[t]=(long long)v;snprintf(sub,sizeof(sub),"$.points[%d]",t);m->points[t]=(int)mg_json_get_long(e,sub,0);m->tiers=t+1;}}
@@ -841,12 +994,18 @@ static void event(struct mg_connection* c,int ev,void* data) {
       } else if(r->kind==3){free(r->avatar_original);r->avatar_original=mg_json_get_str(h->body,"$.image");r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(r->avatar_original&&strlen(r->avatar_original)>349528){free(r->avatar_original);r->avatar_original=NULL;}}
       else if(r->kind==9){if(r->directory_region==s->directory_region&&r->directory_offset==s->directory_offset){for(int i=0;i<30;i++){char path[48];snprintf(path,sizeof(path),"$.ids[%d]",i);social_id id=json_id(h->body,path);if(!id)break;if(!directory_add(s,id))break;}s->directory_total=(size_t)json_id(h->body,"$.total");s->directory_offset=(int)json_id(h->body,"$.next");s->directory_ready=true;struct mg_str list=mg_json_get_tok(h->body,"$.users"),item;social_profile* profile=calloc(1,sizeof(*profile));if(profile){for(size_t next=0;(next=mg_json_next(list,next,NULL,&item))>0;){memset(profile,0,sizeof(*profile));parse_directory_profile(s,item,profile);if(profile->id)cache_directory_profile(s,&s->cache,profile);}free(profile);}}}
       else if(r->kind==1){
-        const struct mg_str* music_time=mg_http_get_header(h,"X-Vlither-Music-Time");
-        if(music_time){char stamp[32];snprintf(stamp,sizeof(stamp),"%.*s",(int)music_time->len,music_time->buf);music_rooms_clock(strtoll(stamp,NULL,10),mg_millis()+30000-r->deadline);}
+        int64_t snapshot_now=0;
+        const struct mg_str* server_time=mg_http_get_header(h,"X-Vlither-Music-Time");
+        if(server_time){
+          char stamp[32];
+          snprintf(stamp,sizeof(stamp),"%.*s",(int)server_time->len,server_time->buf);
+          snapshot_now=strtoll(stamp,NULL,10);
+          music_rooms_clock(snapshot_now,mg_millis()+30000-r->deadline);
+        }
         bool unchanged=false;if(h->body.len<64)mg_json_get_bool(h->body,"$.unchanged",&unchanged);
         // Nothing changed for this viewer; a cache lost to an error is fetched again in full.
         if(unchanged){if(!s->cache.available)r->etag[0]=0;s->connecting=false;}
-        else if((music_rooms_snapshot(h->body.buf,h->body.len),!parse_snapshot(s,h->body))){s->connecting=false;s->cache.available=false;copy(s->cache.status,sizeof(s->cache.status),LocalizeText("TEXT_INVALID_SERVER_SNAPSHOT_81018709"));}
+        else if((music_rooms_snapshot(h->body.buf,h->body.len),!parse_snapshot(s,h->body,snapshot_now))){s->connecting=false;s->cache.available=false;copy(s->cache.status,sizeof(s->cache.status),LocalizeText("TEXT_INVALID_SERVER_SNAPSHOT_81018709"));}
         else pictures_follow_up(r);}
 else if(r->action==SOCIAL_ACK_DELIVERY){r->delivery_acked=r->delivery_sent;}
 else if(r->action==SOCIAL_DELETE_ACCOUNT){
@@ -905,6 +1064,8 @@ static void request(remote_state* r,int kind,const char* body) {
     for(size_t i=0;i<r->pending_count;i++)if(r->pending[i].body==body){r->pending[i].body=NULL;break;}
   }
   r->claim_announcement_sent=kind==2&&r->action==SOCIAL_CLAIM_ANNOUNCEMENT?json_id(mg_str(body),"$.item"):0;
+  long decoration_value=kind==2&&r->action==SOCIAL_DEV_CONFIG?mg_json_get_long(mg_str(body),"$.value",0):0;
+  r->decoration_command=kind==2&&(r->action==SOCIAL_UPLOAD_DECORATION_ART||(decoration_value>=90&&decoration_value<=93));
   if((kind==0||kind==1)&&!r->service->cache.available)r->service->connecting=true;
   if(kind==2&&r->action==SOCIAL_SET_ACTIVE_TEAM){r->active_sent=r->active_requested;r->active_sent_value=json_id(mg_str(body),"$.team");}
   r->sent_setting=-1;if(kind==2){r->action_channel=(int)mg_json_get_long(mg_str(body),"$.channel",0);if(clan_setting_action(r->action)){social_id team=mg_json_get_long(mg_str(body),"$.team",0);for(int i=0;i<SOCIAL_TEAMS*2;i++)if(r->settings[i].team==team&&r->settings[i].action==r->action){r->sent_setting=i;r->settings[i].sent=r->settings[i].requested;r->settings[i].sent_value=(int)mg_json_get_long(mg_str(body),"$.value",0);break;}}}
@@ -914,7 +1075,9 @@ static void request(remote_state* r,int kind,const char* body) {
   // Messages in pages, when the interface asks for that: so many of each conversation, and more of one.
   char pages[64]="";if(r->service->chat_page>0){if(r->service->chat_depth>r->service->chat_page)snprintf(pages,sizeof(pages),"&msgs=%d&chat=%d.%u.%d",r->service->chat_page,r->service->chat_channel,r->service->chat_target,r->service->chat_depth);else snprintf(pages,sizeof(pages),"&msgs=%d",r->service->chat_page);}
   // pic=3: banners as the server keeps them (512 x 128 PNGs, or older raw ones). hashes=1: pictures by their hash, and in full only the ones named in need=.
-  char snapshot_path[1024];snprintf(snapshot_path,sizeof(snapshot_path),"/v1/snapshot?have=%s&etag=%s%s%s&pic=3&hashes=1&emoji=1&censor=1&party=1&partychat=1&music=1%s%s",r->client_instance,r->full_snapshot?"":r->etag,r->full_snapshot?"&full=1":"",pages,r->need[0]?"&need=":"",r->need);
+  char snapshot_path[1024];snprintf(snapshot_path,sizeof(snapshot_path),"/v1/snapshot?have=%s&etag=%s%s%s&pic=3&hashes=1&emoji=1&censor=1&party=1&partychat=1&music=1&interaction=1%s%s",r->client_instance,r->full_snapshot?"":r->etag,r->full_snapshot?"&full=1":"",pages,r->need[0]?"&need=":"",r->need);
+  size_t market_at=strlen(snapshot_path);
+  snprintf(snapshot_path+market_at,sizeof(snapshot_path)-market_at,"&market=%d&marketPage=%d",r->service->market_tab-1,r->service->market_page);
   // slim=1 (backend snapshot_slim.go): the players this one has to do with, those shown besides (users=),
   // and the sections of the pages open (want=). The whole address stays within the 768 characters a
   // secure request carries (social_https.h).
@@ -933,10 +1096,10 @@ static void request(remote_state* r,int kind,const char* body) {
     const char* path=kind==REQUEST_PARTNER_SPECTATOR?spectator_path:kind==10?icon_path:kind==9?directory_path:kind==5?"/v1/client":kind==4?"/v1/register":kind==3?avatar_path:kind==0?"/v1/register":kind==1?snapshot_path:kind==6?"/v1/login/request":kind==7?"/v1/login/confirm":kind==8?"/v1/login/password":r->action==SOCIAL_SET_PASSWORD?"/v1/password":"/v1/command?censor=1";
   char url[2304];snprintf(url,sizeof(url),"%s%s",r->url,path);r->kind=kind;r->saw_response=false;r->deadline=mg_millis()+30000;
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-  if(r->secure){r->https=social_https_begin_invited(url,r->service->session.token,get?NULL:body?body:"",kind==0?r->service->invite_code:"");if(!r->https){if(kind==2)pending_drop(r,NULL);if(kind==REQUEST_PARTNER_SPECTATOR)finish_partner_spectator(r, 0, mg_str(""));r->next_poll=mg_millis()+3000;if(kind==0)r->service->invite_required=true;if(kind==3)r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(kind==10)snprintf(r->icon_loaded,sizeof(r->icon_loaded),"%s",r->icon_sent);}return;}
+  if(r->secure){r->https=social_https_begin_invited(url,r->service->session.token,get?NULL:body?body:"",kind==0?r->service->invite_code:"");if(!r->https){if(kind==2)pending_drop(r,NULL);if(r->decoration_command)feedback(r,LocalizeText("TEXT_SOCIAL_ACTION_UNAVAILABLE"),true);if(kind==REQUEST_PARTNER_SPECTATOR)finish_partner_spectator(r, 0, mg_str(""));r->next_poll=mg_millis()+3000;if(kind==0)r->service->invite_required=true;if(kind==3)r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(kind==10)snprintf(r->icon_loaded,sizeof(r->icon_loaded),"%s",r->icon_sent);}return;}
 #endif
   r->connection=mg_http_connect(&r->mgr,url,event,r);
-  if(!r->connection){if(kind==2)pending_drop(r,NULL);if(kind==REQUEST_PARTNER_SPECTATOR)finish_partner_spectator(r, 0, mg_str(""));r->next_poll=mg_millis()+3000;if(kind==3)r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(kind==10)snprintf(r->icon_loaded,sizeof(r->icon_loaded),"%s",r->icon_sent);return;}
+  if(!r->connection){if(kind==2)pending_drop(r,NULL);if(r->decoration_command)feedback(r,LocalizeText("TEXT_SOCIAL_ACTION_UNAVAILABLE"),true);if(kind==REQUEST_PARTNER_SPECTATOR)finish_partner_spectator(r, 0, mg_str(""));r->next_poll=mg_millis()+3000;if(kind==3)r->avatar_loaded=r->avatar_sent,r->stream_loaded=r->stream_sent;if(kind==10)snprintf(r->icon_loaded,sizeof(r->icon_loaded),"%s",r->icon_sent);return;}
   struct mg_str host=mg_url_host(r->url);
   mg_printf(r->connection,"%s %s HTTP/1.1\r\nHost: %.*s:%u\r\nAuthorization: Bearer %s\r\nX-Vlither-Partner: 2\r\nX-Vlither-Device: %s\r\nX-Vlither-Build: %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %llu\r\n\r\n%s",get?"GET":"POST",path,(int)host.len,host.buf,mg_url_port(r->url),r->service->session.token,social_device_id(),build_check_kind(),(unsigned long long)(body?strlen(body):0),body?body:"");
 }
@@ -965,7 +1128,16 @@ static void remote_poll(social_service* s) {
     social_https_job* job=r->https;
     if(!InterlockedCompareExchange(&job->done,0,0))return;
     struct mg_connection fake={0};fake.fn_data=r;
-    if(job->status){if(r->kind==1&&job->music_time>0)music_rooms_clock(job->music_time,mg_millis()+30000-r->deadline);struct mg_http_message h={0};char status[4];snprintf(status,sizeof(status),"%d",job->status);h.uri=mg_str(status);h.body=mg_str_n(job->response?job->response:"",job->length);event(&fake,MG_EV_HTTP_MSG,&h);}
+    if(job->status){
+      struct mg_http_message h={0};char status[4],stamp[32];
+      snprintf(status,sizeof(status),"%d",job->status);h.uri=mg_str(status);
+      h.body=mg_str_n(job->response?job->response:"",job->length);
+      if(r->kind==1&&job->music_time>0){
+        snprintf(stamp,sizeof(stamp),"%lld",(long long)job->music_time);
+        h.headers[0]=(struct mg_http_header){mg_str("X-Vlither-Music-Time"),mg_str(stamp)};
+      }
+      event(&fake,MG_EV_HTTP_MSG,&h);
+    }
     event(&fake,MG_EV_CLOSE,NULL);
     if(!job->status&&r->kind==1){if(job->error==ERROR_WINHTTP_TIMEOUT)copy(s->cache.status,sizeof(s->cache.status),LocalizeText("TEXT_SOCIAL_SLOW_TIMEOUT"));else if(job->error==ERROR_WINHTTP_SECURE_FAILURE)copy(s->cache.status,sizeof(s->cache.status),LocalizeText("TEXT_SOCIAL_TLS_ERROR"));else snprintf(s->cache.status,sizeof(s->cache.status),LocalizeText("TEXT_SOCIAL_NETWORK_ERROR"),(unsigned long)job->error);}
     r->https=NULL;social_https_release(job);
@@ -994,14 +1166,15 @@ static void remote_poll(social_service* s) {
   // Retrying unreadable pictures must never starve game presence or delivery/read receipts.
   if(r->refresh&&!r->count){r->refresh=false;request(r,1,NULL);return;}
   // Background traffic must not starve incoming invitations or update warnings.
-  if(s->cache.available&&r->command_burst>=3&&mg_millis()-r->last_snapshot>=(s->quiet?5000u:500u)){request(r,1,NULL);return;}
+  unsigned snapshot_interval=s->quiet?(s->interaction_nearby?1500u:5000u):500u;
+  if(s->cache.available&&r->command_burst>=3&&mg_millis()-r->last_snapshot>=snapshot_interval){request(r,1,NULL);return;}
   if(r->count&&s->cache.available){char* body=r->queue[r->head];r->action=r->actions[r->head];r->head=(r->head+1)%32;r->count--;request(r,2,body);mg_free(body);}
   else if(r->avatar_wanted&&(r->avatar_wanted!=r->avatar_loaded||r->stream_wanted!=r->stream_loaded)&&s->cache.available){r->avatar_sent=r->avatar_wanted;r->stream_sent=r->stream_wanted;request(r,3,NULL);}
   else if(r->icon_wanted[0]&&strcmp(r->icon_wanted,r->icon_loaded)&&s->cache.available){snprintf(r->icon_sent,sizeof(r->icon_sent),"%s",r->icon_wanted);request(r,10,NULL);}
   else {social_id latest=0;for(size_t i=0;i<s->cache.message_count;i++)if(s->cache.messages[i].id>latest)latest=s->cache.messages[i].id;
    if(s->cache.available&&latest>r->delivery_acked){char body[80];snprintf(body,sizeof(body),"{\"action\":%d,\"item\":%u}",SOCIAL_ACK_DELIVERY,latest);r->action=SOCIAL_ACK_DELIVERY;r->delivery_sent=latest;request(r,2,body);}
    // Idle refresh: twice a second while social is on screen, every five seconds during a quiet game.
-   else if(mg_millis()-r->last_snapshot>=(s->quiet?5000u:500u)||((s->wanted.fresh||s->want_fresh)&&mg_millis()-r->last_snapshot>=400))request(r,1,NULL);}
+   else if(mg_millis()-r->last_snapshot>=snapshot_interval||((s->wanted.fresh||s->want_fresh)&&mg_millis()-r->last_snapshot>=400))request(r,1,NULL);}
 
 }
 static bool execute(social_service* s,const social_command* c) {
@@ -1057,6 +1230,16 @@ static bool execute(social_service* s,const social_command* c) {
   if(body&&c->action==SOCIAL_UPDATE_PRESENCE&&strlen(body)>2){body[strlen(body)-2]=0;char* combined=seen_proof?mg_mprintf("%s,\"topCount\":%d,\"seenProof\":%s}}",body,c->presence.top_count,seen_proof):mg_mprintf("%s,\"topCount\":%d}}",body,c->presence.top_count);mg_free(body);body=combined;free(seen_proof);seen_proof=NULL;}
   if(body&&c->action==SOCIAL_UPDATE_PRESENCE&&c->presence.stream_check&&strlen(body)>2){body[strlen(body)-2]=0;char* combined=mg_mprintf("%s,\"streamCheck\":{\"focused\":%s,\"idle\":%d,\"injected\":%d}}}",body,c->presence.stream_focused?"true":"false",c->presence.stream_idle,c->presence.stream_injected);mg_free(body);body=combined;}
   if(body&&c->action==SOCIAL_UPDATE_PRESENCE&&c->presence.domination&&strlen(body)>2){body[strlen(body)-2]=0;char* combined=mg_mprintf("%s,\"domination\":true}}",body);mg_free(body);body=combined;}
+  if(body&&c->action==SOCIAL_UPDATE_PRESENCE&&c->presence.interaction_client){
+    body[strlen(body)-2]=0;
+    // The sticker only with a sticker reaction: older backends refuse fields they do not know.
+    char* combined=c->presence.interaction_kind==SOCIAL_INTERACTION_STICKER&&c->presence.interaction_sticker
+      ?mg_mprintf("%s,\"interactionClient\":true,\"interactionKind\":%d,\"interactionToken\":%lld,\"interactionSticker\":%llu}}",
+        body,c->presence.interaction_kind,c->presence.interaction_token,(unsigned long long)c->presence.interaction_sticker)
+      :mg_mprintf("%s,\"interactionClient\":true,\"interactionKind\":%d,\"interactionToken\":%lld}}",
+        body,c->presence.interaction_kind,c->presence.interaction_token);
+    mg_free(body);body=combined;
+  }
   if(body&&c->action==SOCIAL_UPDATE_PRESENCE&&c->presence.signal&&strlen(body)>2){body[strlen(body)-2]=0;char* combined=mg_mprintf("%s,\"signal\":%d,\"signalToken\":%lld,\"signalTarget\":%u}}",body,c->presence.signal,c->presence.signal_token,c->presence.signal_target);mg_free(body);body=combined;}
   if(body&&c->action==SOCIAL_SAVE_CLAN_SETTINGS){body[strlen(body)-1]=0;char* combined=mg_mprintf("%s,\"settingsFlags\":%d}",body,c->settings_flags);mg_free(body);body=combined;}
   if(!body){copy(s->error,sizeof(s->error),LocalizeText("TEXT_SOCIAL_REQUEST_ALLOCATION_FAILED_5E6A7929"));return false;}

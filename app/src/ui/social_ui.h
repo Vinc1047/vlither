@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/social_ui.h
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - what the rest of the client uses from Vlither Social
+ */
 #ifndef SOCIAL_UI_H
 #define SOCIAL_UI_H
 #include <thermite.h>
@@ -10,12 +19,22 @@ static inline bool ui_social_begin_child(const char* id,ImVec2 size,ImGuiChildFl
  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding(igGetStyle()->WindowPadding));
  bool opened=igBeginChild_Str(id,size,child|ImGuiChildFlags_AlwaysUseWindowPadding,flags);igPopStyleVar(1);return opened;
 }
+// Mobile rows reserve room for these buttons before drawing them.
+#ifdef __ANDROID__
+float android_ui_button_scale(void);
+static inline float ui_social_button_scale(void){return android_ui_button_scale();}
+#else
+static inline float ui_social_button_scale(void){return 1;}
+#endif
 // Center the visible glyph bounds, rather than its advance width or font baseline.
 static inline bool ui_social_icon_button(const char* id,unsigned icon,ImVec2 size){
  bool hit=igButton(id,size);ImVec2 a,b;igGetItemRectMin(&a);igGetItemRectMax(&b);
+ float scale=fminf(ui_social_button_scale(),fminf(b.x-a.x,b.y-a.y)/igGetFrameHeight());
+ if(scale>1)igPushFont(igGetFont(),igGetFontSize()*scale);
  const ImFontGlyph* g=ImFontBaked_FindGlyph(igGetFontBaked(),icon);char text[5]={0};
  if(icon<0x800){text[0]=0xc0|(icon>>6);text[1]=0x80|(icon&63);}else{text[0]=0xe0|(icon>>12);text[1]=0x80|((icon>>6)&63);text[2]=0x80|(icon&63);}
  if(g)ImDrawList_AddText_Vec2(igGetWindowDrawList(),(ImVec2){(float)(int)(a.x+((b.x-a.x)-g->X0-g->X1)*.5f),(float)(int)(a.y+((b.y-a.y)-g->Y0-g->Y1)*.5f)},igGetColorU32_Col(ImGuiCol_Text,1),text,NULL);
+ if(scale>1)igPopFont();
  return hit;
 }
 void ui_social_theme_end(ImGuiStyle saved);
@@ -69,6 +88,8 @@ void ui_social_top10_dot(ImDrawList* draw,ImVec2 line_left,float line_height,ImU
 // The same, with the row's player's minimap icon when they chose one.
 void ui_social_top10_mark(ImDrawList* draw,ImVec2 line_left,float line_height,int row,ImU32 color);
 void ui_social_entry(tenv* env);
+// Welcome back, a member milestone or the notices popup is up on the main menu (the update prompt waits for it).
+bool ui_social_menu_popup_up(void);
 void ui_social_music_overlay(tenv* env);
 void ui_social_set_entry_y(float y);
 float ui_social_entry_bottom(void);
@@ -81,6 +102,7 @@ ImU32 ui_social_signal_color(int kind);
 // The tags a snake carries from the clan signals of those the player hears: bit 0 [FAKE] (Fake Detected), bit 1 [TARGET] (Attack).
 int ui_social_snake_marks(const tenv* env,int snake_id);
 bool ui_social_game_keyboard_captured(void);
+bool ui_social_mobile_overlay_open(void);
 // Another in-game menu (the recording controls) holds the keyboard: hotkeys and the clan signals stay out of it.
 void ui_social_capture_game_keyboard(bool captured);
 // The signed-in account's counters as the server holds them: deaths, total kills, best kills, best score,
@@ -94,6 +116,8 @@ bool ui_social_is_developer(void);
 bool ui_social_can_change_endpoint(void);
 bool ui_social_change_endpoint(const char* origin);
 unsigned ui_social_self_id(void);
+// The account signed in on this PC (0 for none), known before the server answers: My Clips goes by it.
+unsigned ui_social_session_id(void);
 // Opens a player's profile window; the signed-in player's active clan (0 for none).
 void ui_social_open_profile(unsigned id);
 // Pepe Run's global boards (ui/pepe_run.c): a result sent (signed in only), and the top tens drawn in min..max.
@@ -108,6 +132,9 @@ void ui_social_pepe_tuning_ship(const char* json);
 void ui_social_pepe_sync_poll(void);
 // Keeps the favourite servers and last used names with the signed-in account (every frame).
 void ui_social_account_prefs_poll(void);
+// Window closed: true while the last synced changes are still being sent (Closing Vlither...).
+bool ui_social_closing(void);
+void ui_social_closing_draw(void);
 // Shared leaderboard destinations: claimed profile, reserved profile, or the name-only claim window.
 void ui_social_open_board_player(unsigned account,unsigned reserved,const char* name);
 void ui_social_board_player_popups(tenv* env);
@@ -151,6 +178,13 @@ void ui_social_share_clip(const char* key,int channel,unsigned target);
 int ui_social_verified_state(void);
 // VIP membership of the signed-in account, in the same three states.
 int ui_social_vip_state(void);
+int ui_social_vip_level(void);
+// VIP levels (VIP_LEVELS.md): a level's name ("SVIP 2"), its diamond colour, and its diamond drawn anywhere.
+const char* ui_social_vip_level_name(int level);
+ImU32 ui_social_vip_level_color(int level);
+// VIP level frames 11401-11407 and sets 11411-11437 (backend vipFrameItem): not giftable, not on the market.
+static inline bool vip_level_item(int id){int k=id-11400;return k>0&&k<40&&k%10>=1&&k%10<=7;}
+void ui_social_vip_gem(ImDrawList* draw,float x,float y,float size,int level);
 // A developer feature (SOCIAL_DEV_FEATURE_*) for the signed-in account, in the same three states: community
 // developers have every one, anyone else those a developer gave them.
 int ui_social_dev_feature_state(int feature);
@@ -188,10 +222,13 @@ float ui_social_bottom_centre_top(void);
 int ui_social_server_events(const char* server);
 void ui_social_open_events(const char* server);
 void ui_social_event_button_art(int count);
-// The VIP diamond, size pixels square with its top left corner at x, y.
-void ui_social_vip_icon(float x,float y,float size);
+// The VIP diamond, size pixels square with its top left corner at x, y, in the look of level (1..7, 0: the plain one).
+// On locked content it is the level that unlocks it.
+void ui_social_vip_icon(float x,float y,float size,int level);
 // The clan and party signals menu in one of its looks (SIGNAL_MENU_*), at the cursor, for the settings preview; its height.
 float ui_social_signal_menu_preview(int style,float width);
+// The Interaction configurator popup (interaction_config.inc); open: opens it this frame with a fresh draft.
+void ui_social_interaction_config(user_settings* usrs,bool open);
 bool ui_social_snake_tag(const tenv* env,int snake_id,char* tag,size_t capacity);
 // The custom tag this snake wears, as 64 x 64 pixels: the picture that hangs on a rope behind its head. NULL for none.
 // How its author set it to hang: turned by *rotation degrees, *scale times the usual size, its centre *distance

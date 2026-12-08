@@ -528,7 +528,7 @@ static void draw_classic_hud(tenv* env) {
     classic_stat(env, stats.x, bottom - line * 3, LocalizeText("TEXT_CLASSIC_HUD_KILLS"), (ImVec4){1, 1, 1, .8f}, value);
     snprintf(value, sizeof(value), "%d", gdata->data.fps);
     classic_stat(env, stats.x, bottom - line * 4, LocalizeText("TEXT_CLASSIC_HUD_FPS"), (ImVec4){1, 1, .6f, .8f}, value);
-    // The party list: on the left, just above these statistics.
+    // The party list goes under the Top 10; above these statistics only when there is none.
     hud_group_end(HUD_CLASSIC_STATS);
   }
   ui_social_party_list(env, default_bottom - line * 4 - 6);
@@ -734,7 +734,7 @@ static void draw_ntl_hud(tenv* env) {
     }
     hud_scale_drawing(drawing);
   }
-  // The party list: on the left, just above the graph (or the clock without it).
+  // The party list goes under the Top 10; above the graph (or the clock) only when there is none.
   ui_social_party_list(env, block_top - 8);
   ui_social_event_progress(env, ctx->size[1] - style->WindowPadding.y - text);
   igDummy((ImVec2){0, 0});
@@ -785,7 +785,7 @@ void ui_overlay_laser(tenv* env) {
   game_data* gdata = &env->usr->gdata;
   user_settings* usrs = &env->usr->usrs;
 #ifdef __ANDROID__
-  // A phone has a laser setting per mode (Settings -> General -> Controls -> Touch Controls).
+  // A phone has a laser setting per mode (Settings -> General -> Mobile).
   if (!usrs->touch_laser[usrs->hotkeys[HOTKEY_ASSIST].active ? 1 : 0]) return;
 #else
   if (!usrs->hotkeys[HOTKEY_ASSIST].active) return;

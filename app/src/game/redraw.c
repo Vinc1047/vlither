@@ -2073,6 +2073,27 @@ void redraw(tenv* env) {
             }
         }
 
+#ifdef __ANDROID__
+        // A narrow pass with screen-space spacing keeps overlapping glow from filling the same pixels repeatedly.
+        if (mode->show_boost && o->tsp > o->fsp) {
+          float radius = lsz * gdata->data.gsc * (mode->boost_type >= 2 ? 1.85f : 1.35f);
+          float spacing = radius * .72f, last_x = -1e6f, last_y = -1e6f;
+          float speed = boost_pulse_speed(usrs, mode);
+          float strength = a * mode->boost_strength * fminf(1, (o->tsp - o->fsp) / fmaxf(1, o->msp - o->fsp));
+          for (int k = bp - 1; k >= 0; k--) {
+            if (gdata->data.pbu[k] != 2) continue;
+            float x = (gdata->data.pbx[k] - gdata->data.view_xx) * gdata->data.gsc + mww2;
+            float y = (gdata->data.pby[k] - gdata->data.view_yy) * gdata->data.gsc + mhh2;
+            float dx = x - last_x, dy = y - last_y;
+            if (dx * dx + dy * dy < spacing * spacing) continue;
+            last_x = x; last_y = y;
+            vec3s* color = gdata->cg_glow_colors + boost_color_at(gdata, usrs, mode, o, k);
+            float alpha = strength * (.42f + .25f * cosf(k * .25f - o->sfr * speed));
+            bst_renderer_push(usr->r->bsta, &(bst_instance){{x - radius, y - radius, radius * 2},
+                                                            {color->r, color->g, color->b, alpha}});
+          }
+        }
+#else
         if (mode->show_boost && mode->boost_type >= 2) {
           // Neon glow: a bright core under the body and a wide halo around it, beating three times a second. Neon
           // Glow takes the colour of the first segment for the whole snake, its beat running down the body from the
@@ -2427,6 +2448,8 @@ void redraw(tenv* env) {
           }
         }
 
+#endif
+
         // draw eyes:
         float ed = 6 * ssc;   // o->ed
         float esp = 6 * ssc;  // o->esp
@@ -2689,7 +2712,7 @@ void redraw(tenv* env) {
     game_image_shown = !village_shown && !galaxy_shown && renderer_set_background(
         usr->r, env->ctx, game_image_wanted ? "app/res/user/game-background.image" : NULL);
   }
-  if (game_image_shown) renderer_update_background(usr->r, env->ctx);
+  if (!village_shown && !galaxy_shown && game_image_wanted) game_image_shown = renderer_update_background(usr->r, env->ctx);
   if (village_shown) {
     // Its own size and colours, whatever the game background is set to.
     usr->r->global.bg_scale = mode->bg_scale;

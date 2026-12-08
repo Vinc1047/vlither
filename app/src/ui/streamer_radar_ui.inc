@@ -459,15 +459,15 @@ static void streamer_radar_minimap_button(tenv* env){
  // The inactive shortcut is compact and translucent, and remains available without a minimap.
  if(!streamer_radar_running()||env->usr->r->global.minimap_circ[2]<=0){
   ImGuiViewport* vp=igGetMainViewport();ImVec2 label;igCalcTextSize(&label,LocalizeText("TEXT_STREAMER_RADAR"),NULL,false,-1);
-  bool fresh=!ui_settings_seen("STREAMER_RADAR_SHORTCUT");float width=fminf(vp->Size.x-16,label.x+32+(fresh?ui_settings_new_bubble_width()+8:0)),height=fmaxf(igGetStyle()->WindowMinSize.y,igGetFrameHeight()+16);
+  bool fresh=!ui_settings_seen("STREAMER_RADAR_SHORTCUT");float bubble=fresh?ui_settings_new_bubble_width()+8:0;
+  float width=fminf(vp->Size.x-16,igGetFrameHeight()+12+label.x+16+bubble+16),height=fmaxf(igGetStyle()->WindowMinSize.y,igGetFrameHeight()+22);
   const float* m=env->usr->r->global.minimap_circ;float x=vp->Pos.x+vp->Size.x-width-8,y=vp->Pos.y+vp->Size.y-height-8;
   if(m[2]>0&&env->ctx->size[0]>0&&env->ctx->size[1]>0&&env->usr->r->global.minimap_opacity>0){float sx=vp->Size.x/env->ctx->size[0],sy=vp->Size.y/env->ctx->size[1];x=vp->Pos.x+(m[0]+m[2]*.5f)*sx-width*.5f;y=vp->Pos.y+m[1]*sy-height-((env->usr->usrs.classic_minimap||user_settings_classic_look(&env->usr->usrs))?igGetFontSize()*2+12:10);}
   x=fmaxf(vp->Pos.x+8,fminf(x,vp->Pos.x+vp->Size.x-width-8));y=fmaxf(vp->Pos.y+8,y);
   igSetNextWindowPos((ImVec2){x,y},ImGuiCond_Always,(ImVec2){0,0});igSetNextWindowSize((ImVec2){width,height},ImGuiCond_Always);
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,(ImVec2){8,8});igPushStyleVar_Float(ImGuiStyleVar_Alpha,igGetStyle()->Alpha*(streamer_radar_running()?1:.8f));
   if(igBegin("##stream_radar_shortcut",NULL,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoNav|ImGuiWindowFlags_NoMove)){
-   char caption[160];snprintf(caption,sizeof(caption),"%s%s###radar_shortcut",LocalizeText("TEXT_STREAMER_RADAR"),fresh?"        ":"");
-   if(igButton(caption,(ImVec2){-1,0})){ui_settings_mark_seen("STREAMER_RADAR_SHORTCUT");radar_open_requested=true;}
+   if(hud_pill_button("##radar_shortcut","\xF0\x9F\x93\xA1",LocalizeText("TEXT_STREAMER_RADAR"),(ImVec4){1,.42f,.62f,1},width-16,bubble)){ui_settings_mark_seen("STREAMER_RADAR_SHORTCUT");radar_open_requested=true;}
    if(fresh){ImVec2 hi,lo;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-4,lo.y,hi.y-lo.y,"STREAMER_RADAR_SHORTCUT");}
    if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_RADAR_SHORTCUT_HINT"));
   }igEnd();igPopStyleVar(2);return;
@@ -491,14 +491,17 @@ static void streamer_radar_minimap_button(tenv* env){
   char caption[200];snprintf(caption,sizeof(caption),"    %s%s%s%s###radar_shortcut",LocalizeText("TEXT_STREAMER_RADAR"),elsewhere?" · ":"",elsewhere?LocalizeText("TEXT_RADAR_ELSEWHERE"):"",fresh?"        ":"");
   // The caption centred in the part left of the speaker.
   igPushStyleVar_Vec2(ImGuiStyleVar_ButtonTextAlign,(ImVec2){.5f*(width-16-speaker)/fmaxf(1,width-16),.5f});
-  bool clicked=igButton(caption,(ImVec2){-1,0});igPopStyleVar(1);
+  // The same dark glass and pink rim as the idle shortcut (hud_pill_button).
+  igPushStyleVar_Float(ImGuiStyleVar_FrameRounding,igGetFrameHeight()*.5f);igPushStyleVar_Float(ImGuiStyleVar_FrameBorderSize,1.2f);
+  igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.06f,.07f,.1f,.78f});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){.1f,.08f,.12f,.9f});igPushStyleColor_Vec4(ImGuiCol_ButtonActive,(ImVec4){.2f,.1f,.15f,.95f});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){1,.42f,.62f,.6f});
+  bool clicked=igButton(caption,(ImVec2){-1,0});igPopStyleColor(4);igPopStyleVar(3);
   ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);const streamer_radar_result* r=streamer_radar_get();ImDrawList* draw=igGetWindowDrawList();
   ImVec2 mouse=igGetIO_Nil()->MousePos;bool on_speaker=mouse.x>=hi.x-speaker&&mouse.x<=hi.x&&mouse.y>=lo.y&&mouse.y<=hi.y;
   if(clicked){if(on_speaker){streamer_radar_set_muted(!streamer_radar_muted());ui_settings_mark_seen("STREAMER_RADAR_SOUND");}else{ui_settings_mark_seen("STREAMER_RADAR_SHORTCUT");radar_open_requested=true;}}
   // Its state as a dot at the start of the button: green tracking, orange searching, red stopped.
   ImDrawList_AddCircleFilled(draw,(ImVec2){lo.x+14,(lo.y+hi.y)*.5f},5,elsewhere?0xff3399ff:igColorConvertFloat4ToU32(radar_state_color(r->state)),16);
   // The speaker end: a thin line before it, a lighter patch under the mouse.
-  if(on_speaker&&igIsItemHovered(0))ImDrawList_AddRectFilled(draw,(ImVec2){hi.x-speaker,lo.y},hi,0x22ffffff,igGetStyle()->FrameRounding,ImDrawFlags_RoundCornersRight);
+  if(on_speaker&&igIsItemHovered(0))ImDrawList_AddRectFilled(draw,(ImVec2){hi.x-speaker,lo.y},hi,0x22ffffff,(hi.y-lo.y)*.5f,ImDrawFlags_RoundCornersRight);
   ImDrawList_AddLine(draw,(ImVec2){hi.x-speaker,lo.y+4},(ImVec2){hi.x-speaker,hi.y-4},igGetColorU32_Col(ImGuiCol_Border,1),1);
   radar_speaker(draw,(ImVec2){hi.x-speaker*.5f,(lo.y+hi.y)*.5f},hi.y-lo.y-6,streamer_radar_muted(),r->audio==RADAR_AUDIO_SOUND);
   if(fresh)ui_settings_new_bubble_for(hi.x-speaker-ui_settings_new_bubble_width()-8,lo.y,hi.y-lo.y,"STREAMER_RADAR_SHORTCUT");

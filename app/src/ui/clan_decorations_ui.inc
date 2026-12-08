@@ -2,7 +2,7 @@
  * File:   app/src/ui/clan_decorations_ui.inc
  * Author: Vinc1047
  * Added:  2026-11-29
- * Last Edited by: Vinc1047 [2026-11-29]
+ * Last Edited by: Vinc1047 [2026-12-07]
  *
  * Notes:
  *  - Clan decorations (backend clan_decorations.go): the same catalog as profile decorations, bought for the clan
@@ -15,6 +15,8 @@
 #define CLAN_DECORATIONS_KEY "CLAN_DECORATIONS"
 
 static bool clan_deco_owned(const social_team* t,int id){for(int i=0;i<t->decoration_stock_count;i++)if(t->decoration_stock[i]==id)return true;return false;}
+// Clans pay more than players (backend economy.go); older servers send no clanPrice.
+static int clan_decoration_price(const social_decoration* x){return x->clan_price>0?x->clan_price:x->price;}
 static bool clan_deco_for_clans(const social_decoration* x){return x&&x->target!=SOCIAL_DECORATION_FOR_PLAYERS&&x->category>=1&&x->category<=4;}
 
 // The page effect (kind 4) over a header or hero: behind before its contents, the design's front layer after.
@@ -80,12 +82,12 @@ static void draw_clan_decorations(const social_snapshot* d,const social_team* te
     const char* buy=LocalizeLegacyText("Buy for the clan"),*wear=LocalizeLegacyText(worn?"Take off":"Wear");
     float width=owned?action_width(wear):action_width(buy);center_row(width);
     if(!owned){
-      const char* blocked=!admin?"Only clan owners and admins can buy decorations for the clan":!pick->available?"This decoration is unavailable to you":team->stash<pick->price?"The clan stash does not hold enough points":NULL;
+      const char* blocked=!admin?"Only clan owners and admins can buy decorations for the clan":!pick->available?"This decoration is unavailable to you":team->stash<clan_decoration_price(pick)?"The clan stash does not hold enough points":NULL;
       igBeginDisabled(blocked!=NULL||!d->available);
-      if(colored_action(buy,true))run((social_command){.action=SOCIAL_BUY_CLAN_DECORATION,.team_id=team->id,.item_id=pick->id,.value=pick->price});
+      if(colored_action(buy,true))run((social_command){.action=SOCIAL_BUY_CLAN_DECORATION,.team_id=team->id,.item_id=pick->id,.value=clan_decoration_price(pick)});
       igEndDisabled();if(blocked&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",LocalizeLegacyText(blocked));
       snprintf(text,sizeof(text),LocalizeText("TEXT_CLAN_STASH_TEXT"),points_text(team->stash,number,sizeof(number)));
-      char line[260];snprintf(line,sizeof(line),"%d %s  \xc2\xb7  %s",pick->price,LocalizeLegacyText("CP"),text);centered_heading(line,(ImVec4){1,.82f,.48f,1});
+      char line[260];char dn[24];snprintf(line,sizeof(line),"%s %s  \xc2\xb7  %s",ui_dotted(clan_decoration_price(pick),dn,sizeof(dn)),LocalizeLegacyText("CP"),text);centered_heading(line,(ImVec4){1,.82f,.48f,1});
     }else{
       igBeginDisabled(!admin||!d->available);
       if(colored_action(wear,!worn))run((social_command){.action=SOCIAL_EQUIP_CLAN_DECORATION,.team_id=team->id,.item_id=worn?0:pick->id,.value=pick->category});
@@ -105,7 +107,7 @@ static void draw_clan_decorations(const social_snapshot* d,const social_team* te
     if(n%columns)igSameLine(0,8);n++;char foot[48];ImU32 color;
     if(worn){snprintf(foot,sizeof(foot),"%s",LocalizeLegacyText("Equipped"));color=0xffffd0b4;}
     else if(owned){snprintf(foot,sizeof(foot),"%s",LocalizeLegacyText("Owned"));color=0xffc2f09f;}
-    else{snprintf(foot,sizeof(foot),"%d %s",x->price,LocalizeLegacyText("CP"));color=0xff7ad2ff;}
+    else{{char dn[24];snprintf(foot,sizeof(foot),"%s %s",ui_dotted(clan_decoration_price(x),dn,sizeof(dn)),LocalizeLegacyText("CP"));}color=0xff7ad2ff;}
     if(deco_card(d,&x,1,x->name,foot,color,clan_deco_pick==x->id,x->id))clan_deco_pick=clan_deco_pick==x->id?0:x->id;}
   if(!n)centered_heading(LocalizeLegacyText("No decorations available"),(ImVec4){.65f,.7f,.75f,1});
 }

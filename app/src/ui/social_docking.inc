@@ -1,13 +1,30 @@
-// Open non-modal Social panels share a right-hand area. Tabs keep drafts and
-// chats open while only one panel occupies the area, so panels never overlap.
-static struct {ImGuiID id;char title[192];int frame;bool closing;} social_panels[32];
+// Desktop panels share the right-hand area. On Android each panel covers Social until closed.
+static struct {ImGuiID id;char title[192];int frame;bool closing;unsigned order;} social_panels[32];
 static int social_panel_count,social_panel_drawn_frame=-1;static ImGuiID social_panel_active,social_panel_pending,social_panel_drawn_id;
 static bool social_panel_reserved;static float social_panel_restore_width;
+static unsigned social_panel_order;
+static ImGuiID social_panel_front;
 static void side_window_note(void);
 static float social_panel_tab_height(void){return igGetFrameHeight()+16+igGetStyle()->ScrollbarSize;}
-// A window too narrow for panels beside Social (a phone held upright, a narrow PC window): the panels lie over the
-// Social window instead, at its size, like pages; closing their tabs shows Social again.
-static bool social_panels_stacked(void){ImGuiViewport* v=igGetMainViewport();return v->WorkSize.x<820||v->WorkSize.x<v->WorkSize.y*.9f;}
+static bool social_panels_overlay(void) {
+#ifdef __ANDROID__
+ return true;
+#else
+ return false;
+#endif
+}
+
+static bool social_overlay_portrait(void) {
+ ImVec2 size=igGetMainViewport()->WorkSize;
+ return social_panels_overlay()&&size.y>size.x;
+}
+
+bool ui_social_mobile_overlay_open(void) {
+ return social_panels_overlay() && social_open && (social_panel_active || social_panel_pending);
+}
+
+// Narrow desktop windows also put their tabs over Social.
+static bool social_panels_stacked(void){ImGuiViewport* v=igGetMainViewport();return social_panels_overlay()||v->WorkSize.x<820||v->WorkSize.x<v->WorkSize.y*.9f;}
 static float social_panel_left_max(void){float width=igGetMainViewport()->WorkSize.x-32;if(social_panels_stacked())return width+12;return fmaxf(160,width-fminf(840,fmaxf(250,width*.54f)));}
 // An opening action brings an existing hidden tab forward. Toggle closed only
 // when its panel is already the selected tab.
@@ -30,27 +47,72 @@ static bool social_panel_begin(const char* title,bool* open){
  bool fresh=slot>=0&&(social_panels[slot].id!=id||social_panels[slot].frame<igGetFrameCount()-1);
  if(slot>=0){social_panels[slot].id=id;social_panels[slot].closing=closing;snprintf(social_panels[slot].title,sizeof(social_panels[slot].title),"%s",title);social_panels[slot].frame=igGetFrameCount();}
  bool raised=false;for(int i=0;i<8;i++)if(raised_windows[i].open==open){raised=raised_windows[i].frame>=igGetFrameCount()-1;raised_windows[i].open=NULL;}
- if(!closing&&(!social_panel_active||fresh||raised)){
+ bool overlay=social_panels_overlay(),portrait=social_overlay_portrait();
+ if(overlay&&slot>=0&&(fresh||raised))social_panels[slot].order=++social_panel_order;
+ if(!closing&&((!overlay&&!social_panel_active)||fresh||raised)){
   // A later-opened panel waits a frame if another one already drew here.
   if(social_panel_drawn_id&&social_panel_drawn_id!=id)social_panel_pending=id;else social_panel_active=id;
  }
  // A panel opened from a row may need the Social pane narrowed next frame.
- bool selected=!closing&&id==social_panel_active&&root->Size.x<=social_panel_left_max()+1;
- ImGuiViewport* vp=igGetMainViewport();bool stacked=social_panels_stacked();ImVec2 position={stacked?root->Pos.x:root->Pos.x+root->Size.x+12,root->Pos.y+social_panel_tab_height()+4};
- ImVec2 size={stacked?root->Size.x:fmaxf(80,vp->WorkPos.x+vp->WorkSize.x-10-position.x),fmaxf(100,fminf(root->Size.y-social_panel_tab_height()-4,vp->WorkPos.y+vp->WorkSize.y-10-position.y))};
+ bool selected=!closing&&id==social_panel_active&&(overlay||root->Size.x<=social_panel_left_max()+1);
+ ImGuiViewport* vp=igGetMainViewport();
+ bool stacked=social_panels_stacked();
+ float header=overlay?0:social_panel_tab_height()+4;
+ ImVec2 position={stacked?root->Pos.x:root->Pos.x+root->Size.x+12,root->Pos.y+header};
+ ImVec2 size={stacked?root->Size.x:fmaxf(80,vp->WorkPos.x+vp->WorkSize.x-10-position.x),
+              overlay?root->Size.y:fmaxf(100,fminf(root->Size.y-header,vp->WorkPos.y+vp->WorkSize.y-10-position.y))};
  igSetNextWindowSizeConstraints((ImVec2){1,1},(ImVec2){FLT_MAX,FLT_MAX},NULL,NULL);
  igSetNextWindowPos(selected?position:(ImVec2){-10000,-10000},ImGuiCond_Always,(ImVec2){0,0});
  igSetNextWindowSize(selected?size:(ImVec2){1,1},ImGuiCond_Always);igSetNextWindowCollapsed(!selected,ImGuiCond_Always);
- if(selected&&raised)igSetNextWindowFocus();
+ if(selected&&(raised||(overlay&&social_panel_front!=id)))igSetNextWindowFocus();
  ImGuiWindowFlags flags=ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoCollapse;
  if(!selected)flags|=ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoInputs|ImGuiWindowFlags_NoFocusOnAppearing;
- bool visible=igBegin(title,open,flags);if(selected&&visible)ui_social_theme_background();
+ if(selected&&overlay){
+  social_panel_front=id;
+  flags|=ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_MenuBar;
+  igSetNextWindowBgAlpha(1);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding(igGetStyle()->WindowPadding));
+  ImVec2 padding=igGetStyle()->FramePadding;
+  igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,(ImVec2){fmaxf(portrait?18:10,padding.x),fmaxf(portrait?12:7,padding.y)});
+ }
+ bool visible=igBegin(title,open,flags);
+ if(selected&&visible)ui_social_theme_background();
+ if(selected&&overlay){
+  bool back=false;
+  if(visible&&igBeginMenuBar()){
+   igSetCursorPosX(fmaxf(8,igGetCursorPosX()));
+   if(portrait){
+    char label[160];
+    snprintf(label,sizeof(label),"\uea38  %s###social_panel_back",LocalizeText("TEXT_BACK_76900F1B"));
+    back=igButton(label,(ImVec2){0,0});
+   }else back=igButton(LocalizeLabel("TEXT_BACK_76900F1B"),(ImVec2){0,0});
+   igSameLine(0,12);
+   igTextUnformatted(title,strstr(title,"##"));
+   igEndMenuBar();
+  }
+  igPopStyleVar(2);
+  bool escape=igIsKeyPressed_InputFlags(ImGuiKey_Escape,0,0)&&!igGetIO_Nil()->WantTextInput&&
+              !igIsPopupOpen_Str(NULL,ImGuiPopupFlags_AnyPopupId|ImGuiPopupFlags_AnyPopupLevel);
+  if(open&&(back||escape))*open=false;
+ }
  if(selected){social_panel_drawn_id=id;track_social_keyboard_focus();side_window_note();}
  if(open&&!*open&&slot>=0){social_panels[slot].frame=-1000;social_panels[slot].closing=false;if(social_panel_active==id)social_panel_active=0;}
- return selected&&visible;
+ return selected&&visible&&(!overlay||!open||*open);
 }
 static void social_panel_tabs(void){
  ImGuiWindow* root=social_open?igFindWindowByName(LocalizeLabel("TEXT_SOCIAL_F1B7505A")):NULL;
+ if(social_panels_overlay()){
+  int frame=igGetFrameCount(), latest=-1;
+  bool active=false;
+  if(root&&root->LastFrameActive==frame)for(int i=0;i<social_panel_count;i++){
+   if(social_panels[i].frame!=frame||social_panels[i].closing)continue;
+   if(social_panels[i].id==social_panel_active)active=true;
+   if(latest<0||social_panels[latest].order<social_panels[i].order)latest=i;
+  }
+  if(!active)social_panel_active=latest<0?0:social_panels[latest].id;
+  if(latest<0){social_panel_front=0;social_panel_pending=0;}
+  return;
+ }
  if(!root||root->LastFrameActive!=igGetFrameCount()||root->Size.x>social_panel_left_max()+1)return;
  bool active=false;int count=0;for(int i=0;i<social_panel_count;i++)if(social_panels[i].frame>=igGetFrameCount()-1){count++;if(social_panels[i].id==social_panel_active)active=true;}
  if(!count)return;if(!active)for(int i=0;i<social_panel_count;i++)if(social_panels[i].frame>=igGetFrameCount()-1){social_panel_active=social_panels[i].id;break;}

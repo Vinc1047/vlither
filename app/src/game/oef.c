@@ -289,7 +289,7 @@ void oef(tenv* env) {
       }
     }
     float wx = cosf(o->eang) * 2.3f;  // o.pma = 2.3
-    float wy = sinf(o->eang) * 2.3f;  // o.pma = 2.3
+    float wy = sinf(o->eang) * 2.3f;
     if (o->rex < wx) {
       o->rex += gdata->data.vfr / 6.0f;
       if (o->rex >= wx) o->rex = wx;

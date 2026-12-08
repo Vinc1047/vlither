@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/banner_editor.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-01]
+ *
+ * Notes:
+ *  - banner cutting tool; an SVIP profile banner is encoded at 2K (1920 x 480)
+ */
 // Clan banners (the backend's banners.go): 512 x 128, so 4:1. A picture the player picks (PNG or JPEG, up to 2048
 // on either side) opens the banner editor: the banner as it will look, dragged to move the picture and zoomed
 // (from the whole picture inside the banner up to four times the size that just covers it), over the picture
@@ -31,16 +40,19 @@ static uint32_t banner_sample(float u, float v) {
   uint32_t pixel; memcpy(&pixel, banner_edit.image + 4 * ((size_t)y * banner_edit.w + x), 4); return pixel;
 }
 // The banner at 512 x 128, each pixel the average of 3 x 3 samples of the picture.
-static void banner_render(uint32_t* out) {
-  for (int y = 0; y < SOCIAL_BANNER_H; y++)
-    for (int x = 0; x < SOCIAL_BANNER_W; x++) {
+// The cut at w x h (SOCIAL_BANNER_W x SOCIAL_BANNER_H, or 2K for an SVIP profile banner), 3 x 3 samples a pixel.
+static void banner_render_sized(uint32_t* out, int w, int h) {
+  float scale = (float)SOCIAL_BANNER_W / w;
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
       unsigned sum[4] = {0};
       for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++) { uint32_t p = banner_sample(x + (i + .5f) / 3, y + (j + .5f) / 3); for (int c = 0; c < 4; c++) sum[c] += p >> (8 * c) & 255; }
+        for (int i = 0; i < 3; i++) { uint32_t p = banner_sample((x + (i + .5f) / 3) * scale, (y + (j + .5f) / 3) * scale); for (int c = 0; c < 4; c++) sum[c] += p >> (8 * c) & 255; }
       uint32_t p = 0; for (int c = 0; c < 4; c++) p |= ((sum[c] + 4) / 9) << (8 * c);
-      out[y * SOCIAL_BANNER_W + x] = p;
+      out[y * w + x] = p;
     }
 }
+static void banner_render(uint32_t* out) { banner_render_sized(out, SOCIAL_BANNER_W, SOCIAL_BANNER_H); }
 // Keeps the middle of the cut on the picture.
 static void banner_clamp(void) {
   banner_edit.zoom = fminf(4, fmaxf(banner_zoom_min(), banner_edit.zoom));
@@ -92,10 +104,16 @@ static void banner_png_append(void* context, void* data, int size) {
 }
 // The banner as the base64 of a 512 x 128 PNG, NULL when it could not be made.
 static char* banner_encode(void) {
-  uint32_t* pixels = malloc(sizeof(uint32_t) * SOCIAL_BANNER_W * SOCIAL_BANNER_H); if (!pixels) return NULL;
-  banner_render(pixels);
+  // An SVIP's profile banner goes at 2K (1920 x 480, backend banners.go); a smaller picture at its own width.
+  int w = SOCIAL_BANNER_W, h = SOCIAL_BANNER_H;
+  if (banner_edit.profile && ui_social_vip_level() >= 4) {
+    int wide = (int)(SOCIAL_BANNER_W * banner_cover() / banner_edit.zoom);
+    w = wide > 1920 ? 1920 : wide < SOCIAL_BANNER_W ? SOCIAL_BANNER_W : wide; h = w / 4;
+  }
+  uint32_t* pixels = malloc(sizeof(uint32_t) * w * h); if (!pixels) return NULL;
+  banner_render_sized(pixels, w, h);
   struct { unsigned char* bytes; size_t length, room; bool failed; } out = {0};
-  bool written = stbi_write_png_to_func(banner_png_append, &out, SOCIAL_BANNER_W, SOCIAL_BANNER_H, 4, pixels, SOCIAL_BANNER_W * 4) && !out.failed;
+  bool written = stbi_write_png_to_func(banner_png_append, &out, w, h, 4, pixels, w * 4) && !out.failed;
   free(pixels);
   char* encoded = written ? malloc(4 * (out.length + 2) / 3 + 1) : NULL;
   if (encoded) mg_base64_encode(out.bytes, out.length, encoded, 4 * (out.length + 2) / 3 + 1);

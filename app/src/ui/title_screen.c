@@ -2,6 +2,7 @@
 #include "../localization.h"
 #include "title_screen.h"
 #include "tour.h"
+#include "dotted_number.h"
 #include "update_ui.h"
 #include "../updater.h"
 #include "performance_ui.h"
@@ -72,7 +73,11 @@ static unsigned menu_image_revision;
 static bool menu_image_attempted;
 
 static void release_menu_image(tenv* env){
-  if(menu_image){vkDeviceWaitIdle(env->ctx->device);if(menu_image_set)igImplVulkan_RemoveTexture(menu_image_set);animated_background_close(env->ctx,menu_animated);menu_animated=NULL;destroy_texture(env->ctx,menu_image);menu_image=NULL;menu_image_set=0;}
+  if(menu_image)vkDeviceWaitIdle(env->ctx->device);
+  if(menu_image_set)igImplVulkan_RemoveTexture(menu_image_set);
+  animated_background_close(env->ctx,menu_animated);menu_animated=NULL;
+  if(menu_image)destroy_texture(env->ctx,menu_image);
+  menu_image=NULL;menu_image_set=0;
 }
 static latency_probe ip_probe = {.milliseconds = -1};
 
@@ -366,16 +371,8 @@ static void remember_recent_name(user_settings* usrs) {
   usrs->recent_names[0][MAX_NICKNAME_LEN] = '\0';
 }
 
-// "21,619": scores are easier to compare with their thousands apart.
-static void community_score_text(int score, char* out, size_t size) {
-  char digits[16]; int length = snprintf(digits, sizeof(digits), "%d", score < 0 ? 0 : score);
-  size_t used = 0;
-  for (int i = 0; i < length && used + 2 < size; i++) {
-    if (i && (length - i) % 3 == 0) out[used++] = ',';
-    out[used++] = digits[i];
-  }
-  out[used] = 0;
-}
+// "21.619": scores are easier to compare with their thousands apart.
+static void community_score_text(int score, char* out, size_t size) { ui_dotted(score < 0 ? 0 : score, out, size); }
 
 // The same colour at another opacity (0..1).
 static ImU32 community_fade(ImU32 color, float alpha) {
@@ -2027,14 +2024,14 @@ void ui_title_screen(tenv* env) {
     release_menu_image(env);menu_image_attempted=true;menu_image_revision=usrs->menu_background_revision;
     const char* menu_file="app/res/user/menu-background.image";
     if(animated_background_file(menu_file))menu_animated=animated_background_open(ctx,menu_file,&menu_image);else menu_image=create_menu_background_texture(ctx,menu_file);
-    if(menu_image)menu_image_set=igImplVulkan_AddTexture(usr->r->linear_sampler,menu_image->view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
+  if(usrs->menu_background_image&&menu_animated)menu_image=animated_background_update(ctx,menu_animated);
+  if(menu_image&&!menu_image_set)menu_image_set=igImplVulkan_AddTexture(usr->r->linear_sampler,menu_image->view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   if(usrs->custom_menu_background) {
     ImVec4 color={usrs->menu_background[0],usrs->menu_background[1],usrs->menu_background[2],1};
     ImDrawList_AddRectFilled(igGetWindowDrawList(),(ImVec2){0,0},(ImVec2){ctx->size[0],ctx->size[1]},igColorConvertFloat4ToU32(color),0,0);
   }
   if(usrs->menu_background_image&&menu_image&&menu_image_set){
-    animated_background_update(ctx,menu_animated);
     float view_ratio=(float)ctx->size[0]/fmaxf(1,ctx->size[1]),image_ratio=(float)menu_image->size[0]/menu_image->size[1];ImVec2 uv0={0,0},uv1={1,1};
     if(image_ratio>view_ratio){float span=view_ratio/image_ratio;uv0.x=(1-span)*.5f;uv1.x=1-uv0.x;}else{float span=image_ratio/view_ratio;uv0.y=(1-span)*.5f;uv1.y=1-uv0.y;}
     ImDrawList_AddImage(igGetWindowDrawList(),(ImTextureRef){NULL,(ImTextureID)menu_image_set},(ImVec2){0,0},(ImVec2){ctx->size[0],ctx->size[1]},uv0,uv1,0xffffffff);

@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/killcam/saved_library.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - My Clips page, included by killcam.c; lists again when another account signs in
+ */
 #include "../network/game_servers.h"
 // Fullscreen personal library. File mutations are deferred until the card grid is finished.
 static int library_tab;
@@ -98,14 +107,20 @@ static void draw_library_cards(const int* list,int count){
    bool over_menu=mouse.x>=menu.x&&mouse.x<=menu.x+side&&mouse.y>=menu.y&&mouse.y<=menu.y+side;
    ImVec2 star={at.x+7,at.y+7};bool over_star=mouse.x>=star.x&&mouse.x<=star.x+side&&mouse.y>=star.y&&mouse.y<=star.y+side;
    bool card_hover=igIsMouseHoveringRect(at,(ImVec2){at.x+width,at.y+height},true)&&igIsWindowHovered(ImGuiHoveredFlags_ChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-   bool clicked=false,hovered=card_hover;if(over_menu||over_star)igDummy((ImVec2){width,height});else{igSetNextItemAllowOverlap();clicked=igInvisibleButton("##clip_card",(ImVec2){width,height},0);hovered=igIsItemHovered(0); }
+   bool clicked=false,hovered=card_hover;
+   if(over_menu||over_star)igDummy((ImVec2){width,height});
+   else{clicked=igInvisibleButton("##clip_card",(ImVec2){width,height},0);hovered=igIsItemHovered(0);}
    ImDrawList* draw=igGetWindowDrawList();ImU32 border=clip->selected?0xffffa040:watched?0xffdf9c52:hovered?0xffffb060:0x40ffffff;
    if(flash_name[0]&&!strcmp(flash_name,clip->name)&&igGetTime()-flash_from<FLASH_SECONDS)border=0xff70df80;
    ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+width,at.y+height},watched?0xff382c21:hovered?0xff3a2e24:0xff2b221b,8,0);
    if(!clip->thumb_tried&&!loaded){load_saved_thumb(clip);loaded=true;}
    ImVec2 thumb={at.x+1,at.y+1};if(!clip->thumb||!picture_atlas_draw_cached(draw,clip->thumb,SAVED_THUMB_W,SAVED_THUMB_H,thumb,(ImVec2){at.x+width-1,at.y+picture},6,&clip->thumb_hash))ImDrawList_AddRectFilled(draw,thumb,(ImVec2){at.x+width-1,at.y+picture},0xff202020,6,0);
    if(clip->seconds>0){char duration[32];snprintf(duration,sizeof(duration),"%d:%02d",(int)clip->seconds/60,(int)clip->seconds%60);ImVec2 ds;igCalcTextSize(&ds,duration,NULL,false,-1);ImVec2 dp={at.x+width-ds.x-12,at.y+picture-ds.y-9};ImDrawList_AddRectFilled(draw,(ImVec2){dp.x-4,dp.y-2},(ImVec2){dp.x+ds.x+4,dp.y+ds.y+2},0xcc000000,4,0);ImDrawList_AddText_Vec2(draw,dp,0xffffffff,duration,NULL);}
+#ifdef __ANDROID__
+   draw_play_mark(draw,thumb,width-2,picture-1);
+#else
    if(hovered&&!over_menu&&!over_star&&!dragging){draw_play_mark(draw,thumb,width-2,picture-1);if(!igIsPopupOpen_Str("##clip_actions",0))ui_clip_preview_hover(path,NULL);}
+#endif
    if(clip->selected)ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+width,at.y+height},0x40ffaa66,8,0);
  ImDrawList_AddRect(draw,at,(ImVec2){at.x+width,at.y+height},border,8,0,clip->selected?2:watched?2:1);
    ImVec2 text={at.x+10,at.y+picture+7};ImDrawList_PushClipRect(draw,text,(ImVec2){at.x+width-8,at.y+height},true);
@@ -168,6 +183,8 @@ static void draw_library_cards(const int* list,int count){
 static void draw_saved(tenv* env){
  user_settings* usrs=&env->usr->usrs;
  if(!saved_open){clip_player_music_library_stop();library_shown=LIBRARY_PAGE;return;}
+ // Another account signed in since the list was made: its own clips only.
+ if(listed_owner!=(long long)ui_social_session_id()){scan_saved();open_day=0;library_search[0]=0;}
  // The clips' contexts arrive a few a frame, faster on the BattleDome tab which filters by them.
  library_read_contexts(library_tab==4?24:6);
  const game_servers* catalog=game_servers_want(env);static double classified_catalog=-1;

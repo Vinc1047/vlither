@@ -1,3 +1,16 @@
+/*
+ * File:   app/src/ui/music_rooms_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - included by social_ui.c; reads the music=1 snapshot part, commands go out one at a time (command_job)
+ *  - invitations (backend music_invites.go): the in-game line takes no input until clicked once, keep it that way
+ *  - a collection selects only as many songs as the queue has room for (queueSpace, -1 from older servers)
+ *  - the in-game player sticks next to the top ten until dragged (mini_moved, per session; imgui ini is off)
+ *  - nothing may scan the room snapshot every frame (music_pump reads it once per new snapshot, music_mini every 100 ms)
+ */
 size_t social_parse_censor(struct mg_str item,const char* text,social_censor* out,size_t capacity);
 void social_json_localized(struct mg_str json,const char* field,char* out,size_t capacity);
 
@@ -18,11 +31,12 @@ static struct {
   unsigned chat_last_message;
   int chat_unread,chat_frame;
   social_id last_pending;
-  bool mini_in_game, mini_faded;
+  bool mini_in_game, mini_faded, mini_moved;
+  ImGuiID mini_move_id;
   ImVec2 mini_min, mini_max;
   int seek_ms;
   bool available, enabled, public_room, public_queue, playing, playlist, muted;
-  int volume;
+  int volume, queue_space;
   int64_t position, at, duration, clock;
   uint64_t round_trip, next_list, next_state, playlist_deadline;
   unsigned detail_action, detail_value, detail_item;
@@ -31,7 +45,12 @@ static struct {
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
   social_https_job *directory_job, *command_job;
 #endif
-} music_ui = {.volume=75, .round_trip=UINT64_MAX};
+} music_ui = {.volume=75, .queue_space=-1, .round_trip=UINT64_MAX};
+// Shown once the command in flight went through (music invitations), and whom it invited.
+static const char* music_command_toast;
+static unsigned music_invited_user;
+static void music_invite_sent(unsigned user);
+static void music_invite_button(void);
 
 enum { MUSIC_SOURCE_CUSTOM, MUSIC_SOURCE_TOP, MUSIC_SOURCE_CHOICES, MUSIC_SOURCE_DISCOVER, MUSIC_SOURCE_COUNT };
 enum { MUSIC_PICK_LIMIT=100 };
@@ -60,7 +79,11 @@ static struct {
 static void music_picker_reset(void);
 static int music_pick_index(const char* url);
 
+// The snapshot the chat and notice were last read from: they are read again only when a new one comes.
+// (counted, not compared by address: a new snapshot can be given the old one's memory)
+static unsigned music_revision,music_scanned=~0u;
 static void music_reset_chat_notifications(void) {
+  music_scanned=~0u;
   music_ui.chat_last_message=0;
   music_ui.chat_unread=0;
   music_ui.chat_frame=-10;
@@ -110,6 +133,7 @@ void music_rooms_snapshot(const char* body,size_t length) {
   decoded[music.len]=0;
   free(music_ui.snapshot);
   music_ui.snapshot=decoded;
+  music_revision++;
   music_ui.available=true;
   music_ui.enabled=music_flag(music,"$.enabled");
   unsigned room=music_id(music,"$.room.id");
@@ -132,6 +156,7 @@ void music_rooms_snapshot(const char* body,size_t length) {
   music_ui.host=music_id(music,"$.room.host");
   music_ui.public_room=music_flag(music,"$.room.publicRoom");
   music_ui.public_queue=music_flag(music,"$.room.publicQueue");
+  music_ui.queue_space=(int)mg_json_get_long(music,"$.queueSpace",-1);
   unsigned track=music_id(music,"$.playback.track.id");
   if(track!=music_ui.track) music_ui.seek_active=false;
   music_ui.track=track;
@@ -216,7 +241,9 @@ static void music_picker_pump(void) {
   struct mg_str json=mg_str_n(job->response?job->response:"",job->length);
   if(job->status==200) {
     unsigned source=music_picker.response_source;
-    bool selection_full=false;
+    bool selection_full=false,queue_full=false;
+    // A collection fills only the places left in the queue, the rest would be refused anyway.
+    const int pick_max=music_ui.queue_space>=0&&music_ui.queue_space<MUSIC_PICK_LIMIT?music_ui.queue_space:MUSIC_PICK_LIMIT;
     music_picker.loaded[source]=true;
     if(source!=MUSIC_SOURCE_TOP) music_picker.count[source]=0;
     else {
@@ -237,12 +264,17 @@ static void music_picker_pump(void) {
       if(!row->url[0]) continue;
       music_picker.count[source]++;
       if(source==MUSIC_SOURCE_CUSTOM && music_picker.select_collection && music_pick_index(row->url)<0) {
-        if(music_picker.selected_count<MUSIC_PICK_LIMIT)
+        if(music_picker.selected_count<pick_max)
           music_picker.selected[music_picker.selected_count++]=*row;
+        else if(pick_max<MUSIC_PICK_LIMIT) queue_full=true;
         else selection_full=true;
       }
     }
-    if(selection_full) show_toast(LocalizeText("TEXT_MUSIC_SELECTION_LIMIT"),true);
+    if(queue_full) {
+      char text[200];
+      snprintf(text,sizeof(text),LocalizeText("TEXT_MUSIC_SELECTION_QUEUE_ROOM"),pick_max);
+      show_toast(text,true);
+    } else if(selection_full) show_toast(LocalizeText("TEXT_MUSIC_SELECTION_LIMIT"),true);
   } else {
     char error[400];
     social_json_localized(json,"error",error,sizeof(error));
@@ -379,6 +411,8 @@ static void music_pump(const social_snapshot* d) {
     if(job->status==200) {
       music_ui.next_list=0;
       service.want_fresh=true;
+      if(music_command_toast) show_toast(LocalizeText(music_command_toast),false);
+      if(music_invited_user) music_invite_sent(music_invited_user);
     } else {
       char message[500];
       struct mg_str json=mg_str_n(job->response?job->response:"",job->length);
@@ -392,6 +426,8 @@ static void music_pump(const social_snapshot* d) {
       music_picker.importing=false;
       music_picker.requesting=false;
     }
+    music_command_toast=NULL;
+    music_invited_user=0;
     music_forget(&music_ui.command_job);
   }
 #endif
@@ -404,6 +440,11 @@ static void music_pump(const social_snapshot* d) {
     music_ui.playlist=false;
     show_toast(LocalizeText("TEXT_MUSIC_PLAYLIST_ERROR"),true);
   }
+  // Each read walks the whole room snapshot (fifty times for the chat), so only a new snapshot is read:
+  // doing it every frame was what still cost the game its frame rate in a music room.
+  if(!notification_enabled(d,0)) music_ui.chat_unread=0;
+  if(music_revision==music_scanned && music_ui.chat_primed==(music_ui.room && d->available)) return;
+  music_scanned=music_revision;
   struct mg_str snapshot=mg_str(music_ui.snapshot?music_ui.snapshot:"");
   if(music_ui.room && d->available) music_chat_notifications(d,snapshot);
   unsigned notice=music_id(snapshot,"$.notice.id");
@@ -537,7 +578,7 @@ static void music_directory_card(struct mg_str room,const social_snapshot* d,boo
     igGetContentRegionAvail(&area);
     const ImVec2 dots={start.x+area.x-24,start.y};
     igSetCursorScreenPos(dots);
-    const bool menu=chat_dots_button(dots,side) ||
+    const bool menu=chat_dots_button(dots,24,side) ||
         (igIsWindowHovered(0) && igIsMouseReleased_Nil(ImGuiMouseButton_Right));
     if(igIsItemHovered(0)) igSetTooltip("%s",LocalizeText("TEXT_MUSIC_ROOM_MENU"));
     if(!ui_settings_seen(music_room_menu_discovery) && igIsItemVisible())
@@ -623,6 +664,10 @@ static void music_directory(const social_snapshot* d,bool staff) {
   }
   igEndChild();
   if(!can_create) return;
+  // Create Room opens over the middle of the room list, where "No Rooms" sits
+  ImVec2 list_lo, list_hi;
+  igGetItemRectMin(&list_lo);
+  igGetItemRectMax(&list_hi);
   music_center_button("TEXT_MUSIC_CREATE");
   igBeginDisabled(music_busy());
   if(music_button("TEXT_MUSIC_CREATE")) {
@@ -632,6 +677,7 @@ static void music_directory(const social_snapshot* d,bool staff) {
   }
   igEndDisabled();
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){8,8}));
+  igSetNextWindowPos((ImVec2){(list_lo.x+list_hi.x)*.5f,(list_lo.y+list_hi.y)*.5f},ImGuiCond_Appearing,(ImVec2){.5f,.5f});
   if(igBeginPopup("##music_create",ImGuiWindowFlags_AlwaysAutoResize)) {
     igTextUnformatted(LocalizeText("TEXT_MUSIC_ENTER_NAME"),NULL);
     if(igIsWindowAppearing()) igSetKeyboardFocusHere(0);
@@ -900,7 +946,7 @@ static void music_chat_view(struct mg_str snapshot,bool host,bool staff,unsigned
     igSetCursorScreenPos(dots);
     const bool row_hover=igIsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)&&
         igIsMouseHoveringRect(row,(ImVec2){text_pos.x+space.x,row_end.y},true);
-    if(chat_dots_button(dots,igGetFrameHeight()) ||
+    if(chat_dots_button(dots,24,igGetFrameHeight()) ||
         (row_hover && !igIsAnyItemHovered() && igIsMouseClicked_Bool(ImGuiMouseButton_Right,false)))
       igOpenPopup_Str("##music_message_menu",0);
     if(chat_discovery && igIsItemVisible()) {
@@ -990,7 +1036,7 @@ static void music_chat_view(struct mg_str snapshot,bool host,bool staff,unsigned
   if(emoji) {
     igSameLine(0,-1);
     int picked=chat_picker(d,music_ui.message,&picker,!editing,SOCIAL_GLOBAL,0,0,disabled,&sticker,
-        "social.music_rooms.chat_stickers",gif,sizeof(gif));
+        "social.music_rooms.chat_stickers",gif,sizeof(gif),side);
     if(picked==CHAT_PICKED_STICKER) send=3;
     else if(picked==CHAT_PICKED_GIF && snprintf(gif_text,sizeof(gif_text),"<gif>%s</gif>",gif)<(int)sizeof(gif_text)) send=2;
   }
@@ -1960,6 +2006,8 @@ static void music_room_page(const social_snapshot* d) {
   } else igTextWrapped("%s",name);
   music_room_byline(mg_json_get_tok(snapshot,"$.room"));
   music_modes(mg_json_get_tok(snapshot,"$.room"));
+  igSameLine(0,8);
+  music_invite_button();
   if(!host) {
     igSameLine(0,8);
     if(music_button("TEXT_MUSIC_REPORT_ROOM")) music_detail(MUSIC_CHAT,3,0);
@@ -2039,12 +2087,16 @@ static void music_mini(tenv* env) {
   }
   start.x=fmaxf(viewport->WorkPos.x+8,start.x);
   start.y=fmaxf(viewport->WorkPos.y+8,start.y);
-  igSetNextWindowPos(start,ImGuiCond_FirstUseEver,(ImVec2){0,0});
+  // In a game it follows the top ten (window resizes too) until the player drags it somewhere. The move id is
+  // last frame's, so the drag is caught before this frame's position would undo it.
+  if(in_game && music_ui.mini_move_id && igGetActiveID()==music_ui.mini_move_id) music_ui.mini_moved=true;
+  igSetNextWindowPos(start,in_game && !music_ui.mini_moved?ImGuiCond_Always:ImGuiCond_FirstUseEver,(ImVec2){0,0});
   igSetNextWindowSize((ImVec2){width,0},ImGuiCond_Always);
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){8,8}));
   igPushStyleVar_Float(ImGuiStyleVar_Alpha,alpha*igGetStyle()->Alpha);
   if(igBegin(label,NULL,ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_AlwaysAutoResize|
       ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav|(music_ui.mini_faded?ImGuiWindowFlags_NoInputs:0))) {
+    if(in_game) music_ui.mini_move_id=igGetID_Str("#MOVE");
     if(music_ui.track) {
       ImVec2 at;
       igGetCursorScreenPos(&at);
@@ -2099,4 +2151,395 @@ static void music_sync(void) {
       (long long)position,music_ui.playing?"true":"false",music_ui.host==ui_social_self_id()?"true":"false",
       music_ui.muted?0:music_ui.volume);
   music_player_post(payload);
+}
+
+// Invitations (backend music_invites.go). Invite in a room opens a window to send the room to players or share it in
+// Global / Regional chat. An invitation is a card at the top of the menus; in a game it is only a slim line that lets
+// the mouse through to the game (no hover, no clicks) until it is clicked once.
+static const char music_invite_discovery[]="social.music_rooms.invite";
+static struct {
+  bool open;
+  unsigned room, armed, answered[8], shown;
+  int answered_next;
+  party_candidate_list lists[2]; // Friends, Everyone: party-candidates tab 1 and 2
+  char search[2][64];
+  double typed[2], armed_at, shown_at;
+  social_id sent[64];
+  unsigned sent_count;
+  ImVec2 line_min, line_max;
+} music_invite;
+
+typedef struct {
+  unsigned id, room, from;
+  int listeners, limit;
+  int64_t expires;
+  char name[160], title[250], from_name[64], from_handle[40];
+} music_invitation;
+
+static void music_note_glyph(ImDrawList* draw,float x,float y,ImU32 ink) {
+  ImDrawList_AddLine(draw,(ImVec2){x+6,y+5},(ImVec2){x+6,y+14},ink,2);
+  ImDrawList_AddLine(draw,(ImVec2){x+15,y+2},(ImVec2){x+15,y+11},ink,2);
+  ImDrawList_AddLine(draw,(ImVec2){x+6,y+5},(ImVec2){x+15,y+2},ink,2.5f);
+  ImDrawList_AddCircleFilled(draw,(ImVec2){x+4,y+15},2.8f,ink,12);
+  ImDrawList_AddCircleFilled(draw,(ImVec2){x+13,y+12},2.8f,ink,12);
+}
+
+static bool music_invite_send(unsigned value,unsigned item,unsigned user,int channel,unsigned reply,const char* toast) {
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if(music_busy()) return false;
+  char* body=mg_mprintf("{\"action\":%d,\"team\":%u,\"value\":%u,\"item\":%u,\"user\":%u,\"channel\":%d,\"reply\":%u}",
+      SOCIAL_MUSIC_INVITE,music_ui.room,value,item,user,channel,reply);
+  if(!body) return false;
+  music_ui.command_job=music_http("/v1/command",body);
+  mg_free(body);
+  if(!music_busy()) return false;
+  music_command_toast=toast;
+  music_invited_user=value==1?user:0;
+  return true;
+#else
+  (void)value;(void)item;(void)user;(void)channel;(void)reply;(void)toast;
+  return false;
+#endif
+}
+
+// The + menu of Global, Regional and private chats (social_ui.c).
+static bool music_share(int channel,social_id user,social_id reply) {
+  return music_rooms_active() && music_invite_send(2,0,(unsigned)user,channel,(unsigned)reply,"TEXT_MUSIC_SHARED");
+}
+
+static void music_invite_fetch(int list,bool more) {
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  party_candidate_list* l=&music_invite.lists[list];
+  if(l->job) return;
+  if(!more) { l->count=0; l->more=false; }
+  snprintf(l->query,sizeof(l->query),"%s",music_invite.search[list]);
+  char q[200]={0},path[320];
+  mg_url_encode(l->query,strlen(l->query),q,sizeof(q));
+  snprintf(path,sizeof(path),"/v1/party-candidates?tab=%d&from=%d&q=%s",list+1,more?l->count:0,q);
+  l->job=music_http(path,NULL);
+  l->loaded=true;
+  l->failed=!l->job;
+#else
+  (void)list;(void)more;
+#endif
+}
+
+static void music_invite_open(void) {
+  if(music_invite.room!=music_ui.room) music_invite.sent_count=0;
+  music_invite.open=true;
+  music_invite.room=music_ui.room;
+  for(int i=0;i<2;i++) music_invite.lists[i].loaded=false;
+}
+
+static void music_invite_button(void) {
+  const bool clicked=music_button("TEXT_MUSIC_INVITE");
+  ImVec2 lo,hi;
+  igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+  if(igIsItemHovered(0)) igSetTooltip("%s",LocalizeText("TEXT_MUSIC_INVITE_TIP"));
+  if(!ui_settings_seen(music_invite_discovery))
+    ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()*.5f,lo.y-6,12,music_invite_discovery);
+  if(clicked) { ui_settings_mark_seen(music_invite_discovery); music_invite_open(); }
+}
+
+static void music_invite_sent(unsigned user) {
+  if(music_invite.sent_count<64) music_invite.sent[music_invite.sent_count++]=user;
+}
+static bool music_invite_was_sent(social_id id) {
+  for(unsigned i=0;i<music_invite.sent_count;i++) if(music_invite.sent[i]==id) return true;
+  return false;
+}
+static bool music_room_member(social_id id) {
+  struct mg_str snapshot=mg_str(music_ui.snapshot?music_ui.snapshot:"");
+  for(int i=0;i<100;i++) {
+    struct mg_str member=music_item(snapshot,"$.members",i);
+    if(!member.len) break;
+    if(music_id(member,"$.id")==id) return true;
+  }
+  return false;
+}
+
+static void music_invite_rows(const social_snapshot* d,int list) {
+  party_candidate_list* l=&music_invite.lists[list];
+  if(!l->loaded) music_invite_fetch(list,false);
+  if(!l->count) {
+    empty_state(LocalizeText(l->job?"TEXT_PARTY_LOADING":l->failed?"TEXT_PARTY_LOAD_FAILED":list==0?"TEXT_PARTY_NO_FRIENDS":"TEXT_PARTY_NO_PEOPLE"),0);
+    return;
+  }
+  for(int i=0;i<l->count;i++) {
+    party_candidate* c=&l->rows[i];
+    const bool sent=music_invite_was_sent(c->id), inside=music_room_member(c->id);
+    const char* note=LocalizeText(inside?"TEXT_MUSIC_INVITE_INSIDE":c->in_game?"TEXT_PARTY_IN_GAME":c->online?"TEXT_PARTY_ONLINE":"TEXT_PARTY_OFFLINE");
+    char fallback[100];
+    snprintf(fallback,sizeof(fallback),"%s",c->name[0]?c->name:c->handle);
+    const char* button=LocalizeLabel(sent?"TEXT_MUSIC_INVITE_SENT":"TEXT_MUSIC_INVITE_SEND");
+    if(party_card(d,c->id,fallback,note,button,true,!sent&&!inside&&!music_busy(),NULL))
+      music_invite_send(1,0,(unsigned)c->id,0,0,"TEXT_MUSIC_INVITE_SENT_TOAST");
+  }
+  if(l->more) {
+    igDummy((ImVec2){1,4});
+    const char* more=LocalizeLabel("TEXT_PARTY_LOAD_MORE");
+    centered_buttons_start(action_width(more));
+    igBeginDisabled(l->job!=NULL);
+    if(ui_social_theme_button(more,(ImVec2){0,0})) music_invite_fetch(list,true);
+    igEndDisabled();
+  }
+}
+
+static void music_invite_share_tab(void) {
+  igDummy((ImVec2){0,4});
+  centered_heading(LocalizeText("TEXT_MUSIC_SHARE_HINT"),(ImVec4){.75f,.8f,.86f,1});
+  igDummy((ImVec2){0,8});
+  const char* global=LocalizeLabel("TEXT_MUSIC_SHARE_GLOBAL");
+  const char* regional=LocalizeLabel("TEXT_MUSIC_SHARE_REGIONAL");
+  centered_buttons_start(fmaxf(action_width(global),action_width(regional)));
+  igBeginDisabled(music_busy());
+  if(ui_social_theme_button(global,(ImVec2){fmaxf(action_width(global),action_width(regional)),0}))
+    music_invite_send(2,0,0,SOCIAL_GLOBAL,0,"TEXT_MUSIC_SHARED");
+  centered_buttons_start(fmaxf(action_width(global),action_width(regional)));
+  if(ui_social_theme_button(regional,(ImVec2){fmaxf(action_width(global),action_width(regional)),0}))
+    music_invite_send(2,0,0,SOCIAL_REGIONAL,0,"TEXT_MUSIC_SHARED");
+  igEndDisabled();
+  igDummy((ImVec2){0,6});
+  centered_heading(LocalizeText("TEXT_MUSIC_SHARE_DM_HINT"),(ImVec4){.6f,.65f,.72f,1});
+}
+
+static void music_invite_window(void) {
+  for(int i=0;i<2;i++) party_list_receive(&music_invite.lists[i],music_invite.search[i]);
+  if(!music_invite.open) return;
+  if(!music_rooms_active() || music_invite.room!=music_ui.room) { music_invite.open=false; return; }
+  const social_snapshot* d=social_service_get(&service);
+  if(!d->available) return;
+  ImGuiViewport* vp=igGetMainViewport();
+  const float width=fminf(460,vp->WorkSize.x-32), height=fminf(540,vp->WorkSize.y-48);
+  ImGuiStyle saved=ui_social_theme_begin();
+  igSetNextWindowPos((ImVec2){vp->WorkPos.x+vp->WorkSize.x*.5f,vp->WorkPos.y+vp->WorkSize.y*.5f},ImGuiCond_Appearing,(ImVec2){.5f,.5f});
+  igSetNextWindowSize((ImVec2){width,height},ImGuiCond_Appearing);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){14,12}));
+  char title[160];
+  snprintf(title,sizeof(title),"%s###music_invite_window",LocalizeText("TEXT_MUSIC_INVITE_TITLE"));
+  if(igBegin(title,&music_invite.open,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoSavedSettings)) {
+    ui_social_theme_background();
+    char name[160];
+    music_text(mg_str(music_ui.snapshot?music_ui.snapshot:""),"$.room.name",name,sizeof(name));
+    centered_heading(name,(ImVec4){.9f,.94f,1,1});
+    if(igBeginTabBar("##music_invite_tabs",0)) {
+      const char* tabs[]={"TEXT_PARTY_TAB_FRIENDS","TEXT_MUSIC_INVITE_EVERYONE","TEXT_MUSIC_INVITE_TAB_CHATS"};
+      for(int tab=0;tab<3;tab++) {
+        if(!igBeginTabItem(LocalizeLabel(tabs[tab]),NULL,0)) continue;
+        if(tab==2) music_invite_share_tab();
+        else {
+          char id[32];
+          snprintf(id,sizeof(id),"##music_invite_search_%d",tab);
+          igSetNextItemWidth(-1);
+          bool submit=igInputTextWithHint(id,LocalizeText(tab==1?"TEXT_PARTY_SEARCH_ALL":"TEXT_PARTY_SEARCH"),music_invite.search[tab],
+              sizeof(music_invite.search[tab]),ImGuiInputTextFlags_EnterReturnsTrue,NULL,NULL);
+          // Same as the party window: a search runs half a second after typing stops, or at once with Enter.
+          if(igIsItemEdited()) music_invite.typed[tab]=igGetTime();
+          if(submit || (music_invite.typed[tab] && igGetTime()-music_invite.typed[tab]>=.5)) {
+            if(!music_invite.lists[tab].job) { music_invite_fetch(tab,false); music_invite.typed[tab]=0; }
+          }
+          igDummy((ImVec2){0,2});
+          if(ui_social_begin_child("##music_invite_rows",(ImVec2){0,0},0,0)) music_invite_rows(d,tab);
+          igEndChild();
+        }
+        igEndTabItem();
+      }
+      igEndTabBar();
+    }
+  }
+  igEnd();
+  igPopStyleVar(1);
+  ui_social_theme_end(saved);
+  if(!music_invite.open) for(int i=0;i<2;i++) music_invite.lists[i].loaded=false;
+}
+
+static bool music_invitation_answered(unsigned id) {
+  for(int i=0;i<8;i++) if(music_invite.answered[i]==id) return true;
+  return false;
+}
+static void music_invitation_answer(unsigned id) {
+  music_invite.answered[music_invite.answered_next]=id;
+  music_invite.answered_next=(music_invite.answered_next+1)%8;
+  music_invite.armed=0;
+}
+
+// The newest invitation still waiting, not the room the player is in.
+static bool music_waiting_invitation(music_invitation* out) {
+  struct mg_str snapshot=mg_str(music_ui.snapshot?music_ui.snapshot:"");
+  const int64_t now=(int64_t)time(NULL);
+  bool found=false;
+  for(int i=0;i<8;i++) {
+    struct mg_str item=music_item(snapshot,"$.invites",i);
+    if(!item.len) break;
+    unsigned id=music_id(item,"$.id"), room=music_id(item,"$.room");
+    int64_t expires=mg_json_get_long(item,"$.expires",0);
+    if(!id || room==music_ui.room || expires<=now || music_invitation_answered(id)) continue;
+    memset(out,0,sizeof(*out));
+    out->id=id;out->room=room;out->from=music_id(item,"$.from");out->expires=expires;
+    out->listeners=(int)mg_json_get_long(item,"$.listeners",0);
+    out->limit=(int)mg_json_get_long(item,"$.limit",0);
+    music_text(item,"$.name",out->name,sizeof(out->name));
+    music_text(item,"$.title",out->title,sizeof(out->title));
+    music_text(item,"$.fromName",out->from_name,sizeof(out->from_name));
+    music_text(item,"$.fromHandle",out->from_handle,sizeof(out->from_handle));
+    found=true;
+  }
+  return found;
+}
+
+static void music_invitation_buttons(const music_invitation* x) {
+  const char* join=LocalizeLabel("TEXT_MUSIC_INVITE_JOIN");
+  const char* decline=LocalizeLabel("TEXT_MUSIC_INVITE_DECLINE");
+  centered_buttons_start(action_width(join)+action_width(decline)+igGetStyle()->ItemSpacing.x);
+  igBeginDisabled(music_busy());
+  if(colored_action(join,true) && music_command(MUSIC_JOIN,0,x->room,0,0,NULL)) music_invitation_answer(x->id);
+  // Joining another room leaves the one the player hosts, which closes it.
+  if(music_rooms_active() && music_ui.host==ui_social_self_id() && igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    igSetTooltip("%s",LocalizeText("TEXT_MUSIC_INVITE_HOST_WARN"));
+  igSameLine(0,-1);
+  if(colored_action(decline,false) && music_invite_send(3,x->id,0,0,0,NULL)) music_invitation_answer(x->id);
+  igEndDisabled();
+}
+
+// Menus: the inviter's card, the room, what plays, the time left, Join / Decline.
+static void music_invitation_card(const social_snapshot* d,const music_invitation* x) {
+  ImGuiViewport* vp=igGetMainViewport();
+  const float width=fminf(380,vp->WorkSize.x-32);
+  ImGuiStyle saved=ui_social_theme_begin();
+  igSetNextWindowPos((ImVec2){vp->WorkPos.x+(vp->WorkSize.x-width)*.5f,vp->WorkPos.y+igGetStyle()->WindowPadding.y+igGetTextLineHeightWithSpacing()+8},ImGuiCond_Always,(ImVec2){0,0});
+  igSetNextWindowSize((ImVec2){width,0},ImGuiCond_Always);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){14,12}));
+  if(igBegin("##music_invitation",NULL,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoFocusOnAppearing)) {
+    ui_social_theme_background();
+    centered_heading(LocalizeText("TEXT_MUSIC_INVITATION"),(ImVec4){.9f,.94f,1,1});
+    igDummy((ImVec2){0,2});
+    party_card(d,x->from,x->from_name,LocalizeText("TEXT_MUSIC_INVITE_NOTE"),NULL,false,true,NULL);
+    centered_heading(x->name,(ImVec4){1,1,1,1});
+    if(x->title[0]) {
+      char playing[300];
+      snprintf(playing,sizeof(playing),LocalizeText("TEXT_MUSIC_CARD_PLAYING"),x->title);
+      centered_heading(playing,(ImVec4){.75f,.8f,.86f,1});
+    }
+    char line[120];
+    const long left=(long)(x->expires-(int64_t)time(NULL));
+    snprintf(line,sizeof(line),LocalizeText("TEXT_MUSIC_INVITE_STATUS"),x->listeners,x->limit,left/60,left%60);
+    centered_heading(line,(ImVec4){1,.65f,.25f,1});
+    igDummy((ImVec2){0,2});
+    music_invitation_buttons(x);
+  }
+  igEnd();
+  igPopStyleVar(1);
+  ui_social_theme_end(saved);
+}
+
+// In a game: one slim line at the top. Until it is clicked it takes no input at all, so steering or boosting over
+// it never answers it; a click arms it for a few seconds and shows Join / Decline.
+static void music_invitation_line(const music_invitation* x) {
+  const double now=igGetTime();
+  if(x->id!=music_invite.shown) { music_invite.shown=x->id; music_invite.shown_at=now; music_invite.armed=0; }
+  bool armed=music_invite.armed==x->id;
+  if(!armed && igIsMouseClicked_Bool(ImGuiMouseButton_Left,false)) {
+    ImVec2 mouse=igGetIO_Nil()->MousePos;
+    if(mouse.x>=music_invite.line_min.x && mouse.x<music_invite.line_max.x && mouse.y>=music_invite.line_min.y && mouse.y<music_invite.line_max.y) {
+      music_invite.armed=x->id;
+      music_invite.armed_at=now;
+      armed=true;
+    }
+  }
+  if(armed && now-music_invite.armed_at>5) { music_invite.armed=0; armed=false; }
+  const float alpha=armed?1.f:now-music_invite.shown_at<8?.9f:.55f;
+  ImGuiViewport* vp=igGetMainViewport();
+  igSetNextWindowPos((ImVec2){vp->WorkPos.x+vp->WorkSize.x*.5f,vp->WorkPos.y+8},ImGuiCond_Always,(ImVec2){.5f,0});
+  igSetNextWindowBgAlpha(.75f);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){10,6}));
+  igPushStyleVar_Float(ImGuiStyleVar_Alpha,alpha*igGetStyle()->Alpha);
+  igPushStyleVar_Float(ImGuiStyleVar_WindowRounding,8);
+  if(igBegin("##music_invitation_line",NULL,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize|
+      ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav|(armed?0:ImGuiWindowFlags_NoInputs))) {
+    ImVec2 at;
+    igGetCursorScreenPos(&at);
+    const float line=igGetFrameHeight();
+    music_note_glyph(igGetWindowDrawList(),at.x,at.y+(line-18)*.5f,igGetColorU32_Col(ImGuiCol_Text,1));
+    igDummy((ImVec2){18,line});
+    igSameLine(0,8);
+    char from[64], text[400];
+    if(x->from_handle[0]) snprintf(from,sizeof(from),"@%s",x->from_handle);
+    else snprintf(from,sizeof(from),"%s",x->from_name);
+    snprintf(text,sizeof(text),LocalizeText("TEXT_MUSIC_INVITED_GAME"),from,x->name);
+    igAlignTextToFramePadding();
+    igTextUnformatted(text,NULL);
+    igSameLine(0,10);
+    if(armed) {
+      if(igIsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) music_invite.armed_at=now;
+      igBeginDisabled(music_busy());
+      if(colored_action(LocalizeLabel("TEXT_MUSIC_INVITE_JOIN"),true) && music_command(MUSIC_JOIN,0,x->room,0,0,NULL)) music_invitation_answer(x->id);
+      igSameLine(0,-1);
+      if(colored_action(LocalizeLabel("TEXT_MUSIC_INVITE_DECLINE"),false) && music_invite_send(3,x->id,0,0,0,NULL)) music_invitation_answer(x->id);
+      igEndDisabled();
+    } else {
+      igAlignTextToFramePadding();
+      igTextDisabled("%s",LocalizeText("TEXT_MUSIC_INVITE_CLICK"));
+    }
+    ImVec2 pos,size;
+    igGetWindowPos(&pos);igGetWindowSize(&size);
+    music_invite.line_min=pos;
+    music_invite.line_max=(ImVec2){pos.x+size.x,pos.y+size.y};
+  }
+  igEnd();
+  igPopStyleVar(4);
+}
+
+static void music_invitations(tenv* env) {
+  music_invite_window();
+  const social_snapshot* d=social_service_get(&service);
+  music_invitation x;
+  if(!d->available || !music_ui.enabled || !music_waiting_invitation(&x)) { music_invite.armed=0; return; }
+  if(env->usr->gdata.curr_screen==PLAYING) { music_invitation_line(&x); return; }
+  // One invitation card at a time: a party invitation goes first.
+  if(party_waiting_invite(d) && env->usr->gdata.conn==DISCONNECTED) return;
+  music_invitation_card(d,&x);
+}
+
+// A music room shared in a chat, as it is now, with JOIN.
+static void music_chat_card(const social_snapshot* d,const social_message* m) {
+  const bool closed=!strcmp(m->music_card.state,"closed"), full=!strcmp(m->music_card.state,"full"), inside=m->music_card.inside;
+  igPushID_Int((int)m->id);
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){.11f,.14f,.17f,1});
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){12,8}));
+  ImVec2 room;
+  igGetContentRegionAvail(&room);
+  ui_social_begin_child("##music_card",(ImVec2){fminf(360,room.x),0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar);
+  ImVec2 at;
+  igGetCursorScreenPos(&at);
+  music_note_glyph(igGetWindowDrawList(),at.x,at.y-2,igGetColorU32_Col(ImGuiCol_TextDisabled,1));
+  igSetCursorScreenPos((ImVec2){at.x+24,at.y});
+  igTextDisabled("%s",LocalizeText("TEXT_MUSIC_CARD_KIND"));
+  igTextWrapped("%s",m->music_card.name);
+  const social_profile* host=social_get_profile(d,m->music_card.host);
+  char by[120], owner[64];
+  if(host) snprintf(owner,sizeof(owner),"@%s",host->handle);
+  else if(m->music_card.host_handle[0]) snprintf(owner,sizeof(owner),"@%s",m->music_card.host_handle);
+  else snprintf(owner,sizeof(owner),"%s",name_of(d,m->music_card.host));
+  const char* args[]={owner};
+  LocalizeServerText(by,sizeof(by),"TEXT_MUSIC_OWNER_ROOM",args,1);
+  igTextDisabled("%s",by);
+  if(!closed && m->music_card.title[0]) {
+    char playing[300];
+    snprintf(playing,sizeof(playing),LocalizeText("TEXT_MUSIC_CARD_PLAYING"),m->music_card.title);
+    igTextWrapped("%s",playing);
+  }
+  char count[96];
+  if(closed) snprintf(count,sizeof(count),"%s",LocalizeText("TEXT_MUSIC_CARD_CLOSED"));
+  else if(full) snprintf(count,sizeof(count),"%s",LocalizeText("TEXT_MUSIC_CARD_FULL"));
+  else snprintf(count,sizeof(count),LocalizeText("TEXT_MUSIC_CARD_COUNT"),m->music_card.listeners,m->music_card.limit);
+  igTextColored(closed||full?(ImVec4){1,.45f,.45f,1}:(ImVec4){.75f,.85f,.95f,1},"%s",count);
+  igDummy((ImVec2){0,2});
+  igBeginDisabled(closed||full||inside||music_busy());
+  if(colored_action(LocalizeLabel(inside?"TEXT_MUSIC_CARD_INSIDE":"TEXT_MUSIC_INVITE_JOIN"),true))
+    music_command(MUSIC_JOIN,0,(unsigned)m->music_card.id,0,0,NULL);
+  igEndDisabled();
+  igEndChild();
+  igPopStyleVar(1);
+  igPopStyleColor(1);
+  igPopID();
 }

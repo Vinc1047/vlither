@@ -34,7 +34,9 @@
 #define PI2 6.2831853f
 #define PI 3.1415926f
 
-#define USER_SETTINGS_FILE "user.dat"
+#define USER_SETTINGS_FILE "app/res/user/user.dat"
+// Which New bubbles were clicked (ui/settings.c). A fresh install starts it with a "#fresh" line.
+#define SETTINGS_SEEN_FILE "app/res/user/settings-seen.cfg"
 
 // game data constants:
 #define PROTOCOL_VERSION 19

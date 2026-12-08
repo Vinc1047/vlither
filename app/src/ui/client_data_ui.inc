@@ -1,3 +1,15 @@
+/*
+ * File:   app/src/ui/client_data_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - per-account lists synced through /v1/client-data; included by social_ui.c after the older account prefs
+ *  - each part is only sent and applied while Synchronization configuration (sync_config_ui.inc) has it on
+ *  - log out / switch: pending changes go right away under the old token (client_data_leave); closing the window
+ *    waits up to CLIENT_DATA_CLOSE_WAIT for them behind "Closing Vlither..." (ui_social_closing)
+ */
 // Each account's own lists, synced through the server (backend client_data.go, NEXT_FEATURE_SET_2.md C3/B5, 2026-11-23):
 // saved skins (My Skins), recent skins, recent player names, favourite servers, the last player name typed and the
 // last server chosen. Included by social_ui.c.
@@ -15,9 +27,12 @@
 #define CLIENT_DATA_SYNC_EVERY 300
 #define CLIENT_DATA_CHANGE_WAIT 20
 #define CLIENT_DATA_SKINS 256
+#define CLIENT_DATA_CLOSE_WAIT 2.5
 static struct {
   social_id account; int supported; /* -1 unknown, 0 no, 1 yes */
-  double checked, posted, changed_at; char* cache; size_t cache_length; char* sent;
+  double checked, posted, changed_at; char* cache; size_t cache_length; char* sent; unsigned rejoin_sent;
+  // No document kept yet: the name and server as they were then, at time 0, so the account's own win the first merge.
+  char seed[512];
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
   social_https_job* job;
 #endif
@@ -66,7 +81,8 @@ static int cd_cache_list(struct mg_str doc,const char* path,cd_item* out,int max
 static const cd_item* cd_find(const cd_item* list,int n,const char* key,int* live_index){int live=0;for(int i=0;i<n;i++){if(!strcmp(list[i].key,key)){if(live_index)*live_index=live;return &list[i];}if(!list[i].del)live++;}return NULL;}
 // One list of the document: this PC's items (in their order) against the cached ones. ordered: a recent list, where an
 // item moved up is new again.
-static void cd_list(cd_buf* b,const char* name,const cd_item* local,int local_n,const cd_item* cache,int cache_n,bool ordered,bool skins,long long now){
+// removals false: a list turned back on in Synchronization configuration, merged once without removing anything.
+static void cd_list(cd_buf* b,const char* name,const cd_item* local,int local_n,const cd_item* cache,int cache_n,bool ordered,bool skins,long long now,bool removals){
   cd_printf(b,"\"%s\":[",name);bool first=true;
   for(int i=0;i<local_n;i++){int at=0;const cd_item* old=cd_find(cache,cache_n,local[i].key,&at);bool same=old&&!old->del&&(!skins||(old->skin.accessory==local[i].skin.accessory&&!strcmp(old->skin.code,local[i].skin.code)));
     long long t=same&&(!ordered||i>=at)?old->t:now-i;
@@ -76,11 +92,12 @@ static void cd_list(cd_buf* b,const char* name,const cd_item* local,int local_n,
     if(local[i].id[0]){cd_text(b,",\"id\":");cd_string(b,local[i].id);}if(local[i].region[0]){cd_text(b,",\"region\":");cd_string(b,local[i].region);}
     cd_text(b,"}");}
   // Removed here: sent as removed; ones removed before are sent again as they were.
-  for(int i=0;i<cache_n;i++){bool here=false;for(int k=0;k<local_n&&!here;k++)here=!strcmp(local[k].key,cache[i].key);if(here)continue;
+  for(int i=0;removals&&i<cache_n;i++){bool here=false;for(int k=0;k<local_n&&!here;k++)here=!strcmp(local[k].key,cache[i].key);if(here)continue;
     if(!first)cd_text(b,",");first=false;cd_text(b,"{\"k\":");cd_string(b,cache[i].key);cd_printf(b,",\"t\":%lld,\"del\":true}",cache[i].del?cache[i].t:now);}
   cd_text(b,"]");
 }
 static void cd_value(cd_buf* b,const char* name,const char* value,struct mg_str cache,long long now){
+  if(!cache.len)cache=mg_str(client_data.seed);
   char path[32];snprintf(path,sizeof(path),"$.%s.v",name);char* old=cache.len?mg_json_get_str(cache,path):NULL;snprintf(path,sizeof(path),"$.%s.t",name);
   long long t=old&&!strcmp(old,value)?mg_json_get_long(cache,path,now):now;mg_free(old);
   cd_printf(b,"\"%s\":{\"v\":",name);cd_string(b,value);cd_printf(b,",\"t\":%lld}",t);
@@ -89,40 +106,52 @@ static void cd_value(cd_buf* b,const char* name,const char* value,struct mg_str 
 static char* client_data_build(const user_settings* usrs,size_t* length){
   static cd_item local[CLIENT_DATA_SKINS],cache[CLIENT_DATA_SKINS+200];static skin_sync_entry skins[CLIENT_DATA_SKINS];
   struct mg_str doc=client_data.cache?mg_str_n(client_data.cache,client_data.cache_length):mg_str_n("",0);long long now=(long long)time(NULL);
+  // Only what Synchronization configuration lets through (sync_config_ui.inc); a missing part leaves the account's
+  // copy alone on the server. A value turned back on is not sent: the account's comes here instead.
+  unsigned on=sync_mask(),rejoin=sync_rejoin&on;
   cd_buf b={0};cd_text(&b,"{\"data\":{");
-  cd_value(&b,"nickname",usrs->nickname,doc,now);cd_text(&b,",");cd_value(&b,"server",usrs->ipv4,doc,now);cd_text(&b,",");
+  if((on&SYNC_NICKNAME)&&!(rejoin&SYNC_NICKNAME)){cd_value(&b,"nickname",usrs->nickname,doc,now);cd_text(&b,",");}
+  if((on&SYNC_SERVER)&&!(rejoin&SYNC_SERVER)){cd_value(&b,"server",usrs->ipv4,doc,now);cd_text(&b,",");}
   // Names and favourites from the account prefs' own JSON (title_screen.c).
   static char prefs[ACCOUNT_PREFS_SIZE];int n=0,cn;size_t plen=ui_title_screen_account_prefs(usrs,prefs,sizeof(prefs));struct mg_str p=mg_str_n(prefs,plen),list,item;
   list=mg_json_get_tok(p,"$.names");if(list.len)for(size_t next=0;n<MAX_RECENT_NAMES&&(next=mg_json_next(list,next,NULL,&item))>0;){char* v=mg_json_get_str(item,"$");if(v&&v[0]&&!cd_find(local,n,v,NULL)){memset(&local[n],0,sizeof(cd_item));snprintf(local[n++].key,sizeof(local[0].key),"%s",v);}mg_free(v);}
-  cn=cd_cache_list(doc,"$.names",cache,MAX_RECENT_NAMES+200);cd_list(&b,"names",local,n,cache,cn,true,false,now);cd_text(&b,",");n=0;
+  if(on&SYNC_NAMES){cn=cd_cache_list(doc,"$.names",cache,MAX_RECENT_NAMES+200);cd_list(&b,"names",local,n,cache,cn,true,false,now,!(rejoin&SYNC_NAMES));cd_text(&b,",");}n=0;
   list=mg_json_get_tok(p,"$.favorites");if(list.len)for(size_t next=0;n<64&&(next=mg_json_next(list,next,NULL,&item))>0;){char* a=mg_json_get_str(item,"$.address");if(a&&!cd_find(local,n,a,NULL)){cd_item* x=&local[n++];memset(x,0,sizeof(*x));snprintf(x->key,sizeof(x->key),"%s",a);
     char* v=mg_json_get_str(item,"$.id");if(v){snprintf(x->id,sizeof(x->id),"%s",v);mg_free(v);}v=mg_json_get_str(item,"$.region");if(v){snprintf(x->region,sizeof(x->region),"%s",v);mg_free(v);}}mg_free(a);}
-  cn=cd_cache_list(doc,"$.favorites",cache,64+200);cd_list(&b,"favorites",local,n,cache,cn,false,false,now);cd_text(&b,",");
-  for(int pass=0;pass<2;pass++){bool recent=pass==1;int count=ui_skin_editor_sync_get(recent,skins,CLIENT_DATA_SKINS);n=0;
+  if(on&SYNC_FAVORITES){cn=cd_cache_list(doc,"$.favorites",cache,64+200);cd_list(&b,"favorites",local,n,cache,cn,false,false,now,!(rejoin&SYNC_FAVORITES));cd_text(&b,",");}
+  for(int pass=0;pass<2;pass++){bool recent=pass==1;unsigned bit=recent?SYNC_RECENT_SKINS:SYNC_SAVED_SKINS;if(!(on&bit))continue;int count=ui_skin_editor_sync_get(recent,skins,CLIENT_DATA_SKINS);n=0;
     for(int i=0;i<count;i++){cd_item x={0};x.skin=skins[i];cd_skin_key(&skins[i],x.key,sizeof(x.key));if(!cd_find(local,n,x.key,NULL))local[n++]=x;}
-    cn=cd_cache_list(doc,recent?"$.recentSkins":"$.savedSkins",cache,CLIENT_DATA_SKINS+200);cd_list(&b,recent?"recentSkins":"savedSkins",local,n,cache,cn,recent,true,now);if(!recent)cd_text(&b,",");}
+    cn=cd_cache_list(doc,recent?"$.recentSkins":"$.savedSkins",cache,CLIENT_DATA_SKINS+200);cd_list(&b,recent?"recentSkins":"savedSkins",local,n,cache,cn,recent,true,now,!(rejoin&bit));cd_text(&b,",");}
+  if(!b.failed&&b.text[b.length-1]==',')b.text[--b.length]=0;
   cd_text(&b,"}}");
   if(b.failed){free(b.text);return NULL;}*length=b.length;return b.text;
 }
 // The account's document replaces this PC's lists.
 static int cd_order_created(const void* a,const void* b){long long x=((const skin_sync_entry*)a)->created_at,y=((const skin_sync_entry*)b)->created_at;return x<y?-1:x>y;}
+// Parts turned off in Synchronization configuration keep this PC's own.
 static void client_data_apply(user_settings* usrs,struct mg_str doc){
-  static cd_item items[CLIENT_DATA_SKINS+200];static skin_sync_entry skins[CLIENT_DATA_SKINS];
-  char* v=mg_json_get_str(doc,"$.server.v");if(v){if(strlen(v)<sizeof(usrs->ipv4)&&strspn(v,"0123456789.:")==strlen(v))snprintf(usrs->ipv4,sizeof(usrs->ipv4),"%s",v);mg_free(v);}
+  static cd_item items[CLIENT_DATA_SKINS+200];static skin_sync_entry skins[CLIENT_DATA_SKINS];static char prefs[ACCOUNT_PREFS_SIZE];
+  unsigned on=sync_mask();size_t plen=ui_title_screen_account_prefs(usrs,prefs,sizeof(prefs));struct mg_str local=mg_str_n(prefs,plen),raw;
+  char* v=(on&SYNC_SERVER)?mg_json_get_str(doc,"$.server.v"):NULL;if(v){if(strlen(v)<sizeof(usrs->ipv4)&&strspn(v,"0123456789.:")==strlen(v))snprintf(usrs->ipv4,sizeof(usrs->ipv4),"%s",v);mg_free(v);}
   // Names and favourites through the account prefs' JSON.
-  cd_buf b={0};cd_text(&b,"{\"nickname\":");v=mg_json_get_str(doc,"$.nickname.v");cd_string(&b,v?v:usrs->nickname);mg_free(v);
-  cd_text(&b,",\"names\":[");int n=cd_cache_list(doc,"$.names",items,MAX_RECENT_NAMES+200);bool first=true;for(int i=0;i<n;i++)if(!items[i].del){if(!first)cd_text(&b,",");first=false;cd_string(&b,items[i].key);}
-  cd_text(&b,"],\"favorites\":[");n=cd_cache_list(doc,"$.favorites",items,64+200);first=true;
+  cd_buf b={0};cd_text(&b,"{\"nickname\":");v=(on&SYNC_NICKNAME)?mg_json_get_str(doc,"$.nickname.v"):NULL;cd_string(&b,v?v:usrs->nickname);mg_free(v);
+  cd_text(&b,",\"names\":");
+  if(!(on&SYNC_NAMES)){raw=mg_json_get_tok(local,"$.names");cd_put(&b,raw.len?raw.buf:"[]",raw.len?raw.len:2);}
+  else{cd_text(&b,"[");int n=cd_cache_list(doc,"$.names",items,MAX_RECENT_NAMES+200);bool first=true;for(int i=0;i<n;i++)if(!items[i].del){if(!first)cd_text(&b,",");first=false;cd_string(&b,items[i].key);}cd_text(&b,"]");}
+  cd_text(&b,",\"favorites\":");
+  if(!(on&SYNC_FAVORITES)){raw=mg_json_get_tok(local,"$.favorites");cd_put(&b,raw.len?raw.buf:"[]",raw.len?raw.len:2);}
+  else{cd_text(&b,"[");int n=cd_cache_list(doc,"$.favorites",items,64+200);bool first=true;
   for(int i=0;i<n;i++)if(!items[i].del){if(!first)cd_text(&b,",");first=false;cd_text(&b,"{\"address\":");cd_string(&b,items[i].key);if(items[i].id[0]){cd_text(&b,",\"id\":");cd_string(&b,items[i].id);}if(items[i].region[0]){cd_text(&b,",\"region\":");cd_string(&b,items[i].region);}cd_text(&b,"}");}
-  cd_text(&b,"]}");if(!b.failed)ui_title_screen_apply_account_prefs(usrs,b.text,b.length);free(b.text);
-  for(int pass=0;pass<2;pass++){bool recent=pass==1;n=cd_cache_list(doc,recent?"$.recentSkins":"$.savedSkins",items,CLIENT_DATA_SKINS+200);int count=0;
+  cd_text(&b,"]");}
+  cd_text(&b,"}");if(!b.failed)ui_title_screen_apply_account_prefs(usrs,b.text,b.length);free(b.text);
+  for(int pass=0;pass<2;pass++){bool recent=pass==1;if(!(on&(recent?SYNC_RECENT_SKINS:SYNC_SAVED_SKINS)))continue;int n=cd_cache_list(doc,recent?"$.recentSkins":"$.savedSkins",items,CLIENT_DATA_SKINS+200);int count=0;
     for(int i=0;i<n&&count<CLIENT_DATA_SKINS;i++)if(!items[i].del)skins[count++]=items[i].skin;
     // My Skins keep the order they were saved in; recent ones the newest first, as the server sends them.
     if(!recent)qsort(skins,(size_t)count,sizeof(skins[0]),cd_order_created);
     ui_skin_editor_sync_set(recent,skins,count);}
 }
 static void client_data_keep(social_id id,const char* text,size_t length){
-  free(client_data.cache);client_data.cache=malloc(length+1);if(!client_data.cache){client_data.cache_length=0;return;}memcpy(client_data.cache,text,length);client_data.cache[length]=0;client_data.cache_length=length;
+  client_data.seed[0]=0;free(client_data.cache);client_data.cache=malloc(length+1);if(!client_data.cache){client_data.cache_length=0;return;}memcpy(client_data.cache,text,length);client_data.cache[length]=0;client_data.cache_length=length;
   if(id)client_data_write(id,text,length);
 }
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
@@ -130,6 +159,7 @@ static void client_data_send(const user_settings* usrs){
   size_t length=0;char* body=client_data_build(usrs,&length);char url[512];if(!body)return;
   if(!social_remote_address(&service,"/v1/client-data",url,sizeof(url))){free(body);return;}
   client_data.job=social_https_begin(url,service.session.token,body);client_data.posted=igGetTime();free(client_data.sent);client_data.sent=body;
+  client_data.rejoin_sent=sync_rejoin&sync_mask();
 }
 #endif
 // Every frame (from the account prefs' poll).
@@ -140,7 +170,7 @@ static void client_data_poll(void){
     social_https_job* j=client_data.job;client_data.job=NULL;
     if(j->status==404||j->status==405)client_data.supported=0;
     else if(j->status==200&&j->response&&social_env){struct mg_str body=mg_str_n(j->response,j->length);int length=0,at=mg_json_get(body,"$.data",&length);
-      if(at>=0&&length>1&&j->response[at]=='{'&&client_data.account==d->self_id){client_data.supported=1;client_data_apply(&social_env->usr->usrs,mg_str_n(j->response+at,(size_t)length));client_data_keep(client_data.account,j->response+at,(size_t)length);}}
+      if(at>=0&&length>1&&j->response[at]=='{'&&client_data.account==d->self_id){client_data.supported=1;client_data_apply(&social_env->usr->usrs,mg_str_n(j->response+at,(size_t)length));client_data_keep(client_data.account,j->response+at,(size_t)length);sync_rejoin&=~client_data.rejoin_sent;}}
     social_https_release(j);return;}
   // Only while the session and the snapshot are the same account (a switch changes the session first).
   if(client_data.supported==0||!social_env||!d||!d->available||!d->self_id||!service.session.token[0]||service.session.user_id!=d->self_id)return;
@@ -155,14 +185,72 @@ static void client_data_poll(void){
     if(kept){if(previous)client_data_apply(usrs,mg_str_n(kept,n));client_data.cache=kept;client_data.cache_length=n;}
     // An account this PC never kept lists for: the lists here become its own on a PC used by one account so far,
     // else it starts empty (they are the other account's).
-    else if(previous||client_data_any_kept()){const char* empty="{\"names\":[],\"favorites\":[],\"savedSkins\":[],\"recentSkins\":[]}";client_data_apply(usrs,mg_str_n(empty,strlen(empty)));}
+    // The name in the input goes too, else the other account's would be sent as this one's.
+    else if(previous||client_data_any_kept()){const char* empty="{\"nickname\":{\"v\":\"\",\"t\":0},\"names\":[],\"favorites\":[],\"savedSkins\":[],\"recentSkins\":[]}";client_data_apply(usrs,mg_str_n(empty,strlen(empty)));}
+    // First sync without a kept document: sent with "now" they beat the name and server the account already has.
+    client_data.seed[0]=0;
+    if(!kept){char* seed=mg_mprintf("{\"nickname\":{\"v\":%m,\"t\":0},\"server\":{\"v\":%m,\"t\":0}}",MG_ESC(usrs->nickname),MG_ESC(usrs->ipv4));
+      if(seed&&strlen(seed)<sizeof(client_data.seed))snprintf(client_data.seed,sizeof(client_data.seed),"%s",seed);mg_free(seed);}
     client_data_send(usrs);client_data.checked=now;return;
   }
   // A change: sent within CLIENT_DATA_CHANGE_WAIT seconds; and every CLIENT_DATA_SYNC_EVERY anyway.
   if(now-client_data.checked<5)return;client_data.checked=now;
+  // Something turned back on: merged with the account's at once (a failed try waits like a change does).
+  if((sync_rejoin&sync_mask())&&now-client_data.posted>=CLIENT_DATA_CHANGE_WAIT){client_data.changed_at=0;client_data_send(usrs);return;}
   size_t n=0;char* doc=client_data_build(usrs,&n);if(!doc)return;
   bool changed=!client_data.sent||strcmp(doc,client_data.sent);free(doc);
   if(changed&&!client_data.changed_at)client_data.changed_at=now;
   if((changed&&now-client_data.changed_at>=CLIENT_DATA_CHANGE_WAIT)||now-client_data.posted>=CLIENT_DATA_SYNC_EVERY){client_data.changed_at=0;client_data_send(usrs);}
 #endif
+}
+
+// Whether this PC has something the account's server copy lacks (or a send is still on its way).
+static bool client_data_pending(void){
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if(!social_env||client_data.supported==0||!client_data.account||service.session.user_id!=client_data.account||!service.session.token[0])return false;
+  if(client_data.job)return true;
+  size_t n=0;char* doc=client_data_build(&social_env->usr->usrs,&n);if(!doc)return false;
+  bool changed=!client_data.sent||strcmp(doc,client_data.sent);free(doc);return changed;
+#else
+  return false;
+#endif
+}
+// Log out or a switch: changes made since the last sync go now, while the session is still the account's. The
+// answer is not applied (the switch keeps this PC's lists in the account's file anyway).
+static void client_data_leave(void){
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if(!client_data_pending())return;
+  if(client_data.job){social_https_release(client_data.job);client_data.job=NULL;}
+  client_data_send(&social_env->usr->usrs);
+  if(client_data.job){social_https_release(client_data.job);client_data.job=NULL;}
+  client_data.changed_at=0;
+#endif
+}
+// The window was closed: true while the last changes are still being sent, at most CLIENT_DATA_CLOSE_WAIT seconds.
+// Never blocks, the frame loop keeps drawing "Closing Vlither..." meanwhile.
+static struct{bool started,waiting;double until;}client_closing;
+bool ui_social_closing(void){
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  double now=(double)mg_millis()/1000.0;
+  if(!client_closing.started){
+    client_closing.started=true;client_closing.until=now+CLIENT_DATA_CLOSE_WAIT;
+    if(!client_data_pending())return false;
+    // A send already on its way is waited for when nothing changed since; else this PC's newest goes instead.
+    size_t n=0;char* doc=client_data_build(&social_env->usr->usrs,&n);bool newer=doc&&(!client_data.sent||strcmp(doc,client_data.sent));free(doc);
+    if(newer){if(client_data.job){social_https_release(client_data.job);client_data.job=NULL;}client_data_send(&social_env->usr->usrs);}
+    client_closing.waiting=client_data.job!=NULL;
+  }
+  if(!client_closing.waiting)return false;
+  if(now>=client_closing.until||!client_data.job||InterlockedCompareExchange(&client_data.job->done,0,0)){client_closing.waiting=false;return false;}
+  return true;
+#else
+  return false;
+#endif
+}
+void ui_social_closing_draw(void){
+  if(!client_closing.waiting)return;
+  ImGuiViewport* v=igGetMainViewport();ImDrawList* dl=igGetForegroundDrawList_ViewportPtr(v);
+  ImDrawList_AddRectFilled(dl,v->Pos,(ImVec2){v->Pos.x+v->Size.x,v->Pos.y+v->Size.y},igGetColorU32_Vec4((ImVec4){0,0,0,.6f}),0,0);
+  const char* text=LocalizeText("TEXT_CLOSING_VLITHER");ImVec2 size;igCalcTextSize(&size,text,NULL,false,-1);
+  ImDrawList_AddText_Vec2(dl,(ImVec2){v->Pos.x+(v->Size.x-size.x)*.5f,v->Pos.y+(v->Size.y-size.y)*.5f},igGetColorU32_Vec4((ImVec4){1,1,1,1}),text,NULL);
 }

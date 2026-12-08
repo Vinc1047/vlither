@@ -16,12 +16,12 @@ static int chat_picker_tab;
 // reported (the window stays open across picks). With media (where GIFs and stickers can be sent), the GIF and
 // Stickers tabs too: CHAT_PICKED_GIF when a GIF was picked (gif holds its address), CHAT_PICKED_STICKER when a sticker
 // was sent (or, with sticker_picked, chosen: its id there). sticker_key: the New bubble key of the stickers there.
-static int chat_picker(const social_snapshot* d,char* input,mention_picker_state* state,bool media,social_channel channel,social_id target,social_id reply,bool blocked,social_id* sticker_picked,const char* sticker_key,char* gif,size_t gif_size){
+static int chat_picker(const social_snapshot* d,char* input,mention_picker_state* state,bool media,social_channel channel,social_id target,social_id reply,bool blocked,social_id* sticker_picked,const char* sticker_key,char* gif,size_t gif_size,float button_side){
   float side=igGetFrameHeight();int result=0;const char* stickers_key=sticker_key?sticker_key:"CHAT_STICKERS";
   bool stickers_new=media&&stickers_key[0]&&(!ui_settings_seen(stickers_key)||!sticker_key&&(!ui_settings_seen(STICKER_FAVORITES_KEY)||!ui_settings_seen(STICKER_EXPLORE_KEY)));
   bool tabs_new=media&&!ui_settings_seen("CHAT_PICKER_TABS");
   bool fresh=!ui_settings_seen("CHAT_EMOJI_PICKER")||!ui_settings_seen("CHAT_EMOJI_SEARCH")||tabs_new||stickers_new;
-  if(icon_button("##emoji",0xe9e1,side)){open_picker_popup("##chat_picker");ui_settings_mark_seen("CHAT_EMOJI_PICKER");if(!media)chat_picker_tab=CHAT_PICKER_EMOJI;sticker_manage=false;sticker_explore_asked=false;}
+  if(icon_button("##emoji",0xe9e1,button_side)){open_picker_popup("##chat_picker");ui_settings_mark_seen("CHAT_EMOJI_PICKER");if(!media)chat_picker_tab=CHAT_PICKER_EMOJI;sticker_manage=false;sticker_explore_asked=false;}
   if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText(media?"TEXT_CHAT_PICKER_TIP":"TEXT_EMOJI"));
   ImVec2 min,max;igGetItemRectMin(&min);igGetItemRectMax(&max);
   if(fresh)ui_settings_new_bubble_for(max.x-ui_settings_new_bubble_width()*.5f,min.y-6,12,"CHAT_EMOJI_PICKER");

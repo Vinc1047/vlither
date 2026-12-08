@@ -2,39 +2,53 @@
  * File:   app/src/ui/chests_ui.inc
  * Author: Vinc1047
  * Added:  2026-11-29
- * Last Edited by: Vinc1047 [2026-11-30]
+ * Last Edited by: Vinc1047 [2026-12-07]
  *
  * Notes:
  *  - Chests (backend chests.go): six kinds in four tiers, bought in the store, held in the inventory, opened here.
  *  - Included by store_ui.inc (after reward_fx.inc): uses rfx_* helpers and gift_item_picture_on.
  *  - The opening plays every chest in turn; a click skips to the summary. The real rewards come with the snapshot
  *    (wallet.chest_open.seq goes up); until then the first chest keeps shaking.
- *  - Ultra rare (rarity 4) is one more snake tag slot, or a permanent VIP in VIP chests (which have no Legendary).
+ *  - Ultra rare (rarity 4) is one more snake tag slot. VIP chests give level passes instead (2026-12-06): Legendary a
+ *    VIP 2 Pass, Ultra rare a VIP 3 Pass, Mythic (rarity 5, VIP chests only) an SVIP Pass. Older backends send no
+ *    vip_legendary/vip_mythic: Legendary stays folded into Epic there.
  *    Scale chests also have an 800 Scales jackpot as a second Ultra rare (chest_jackpot, per 100000 hits).
+ *  - The store shows all kinds on one page (chest_store_page), a section per kind with compact tier cards.
  *  - Bought chests fly into the inventory (reward_fx.inc), no popup.
  *  - chest_default_info mirrors the backend tables for the Chest Lab, which rolls locally and gives nothing.
  *  - A shared opening (chat card) replays through the same chest_fx with replay set: nothing is asked or given.
+ *  - Shared chest artwork is centered vertically beside the chat card's details and actions.
  *  - Daily buy limits per tier and the free Bronze draw come from the wallet; older backends send no limits (all 0).
+ *  - Locked tiers replace Buy with Reset Limit, which asks first (chest_reset_popup). The popup reads the price and
+ *    the day end from the newest snapshot every frame, so a quote from before midnight UTC is never sent.
  *  - The "just for fun" notice shows once (seen key CHESTS_NOTICE, no New bubble) on the first store or inventory visit.
+ *  - NEXT_FEATURE_SET_4 section 3 (2026-12-06): Buy shows the price, x5/x10 toggles, Open for Free on Bronze, the
+ *    emblem on the body, the guaranteed counter, the near-miss tile (chest_fx.tease, display only), Recent Winners
+ *    and Choice crates (chest_choice_body, backend chest_extras.go).
+ *  - The VIP daily reward (backend vip_daily.go) plays here too: chest_fx_begin_daily, a VIP chest with up to 5
+ *    squares that all hit, Scales and decorations on the strip. Not shareable (chat cards have no square count).
  */
 
 #define CHEST_PICK(kind,tier) (30000+(kind)*10+(tier))
-static bool chest_pick(int id){return id>30010&&id<30000+SOCIAL_CHEST_KINDS*10+5;}
+#define CHEST_RESET_KEY "STORE_CHEST_LIMIT_RESET"
+// Choice crates (SOCIAL_CHEST_CHOICE) pick as kind 7, next to the six shop kinds.
+static bool chest_pick(int id){return id>30010&&id<30000+SOCIAL_CHEST_CHOICE*10+5;}
 static int chest_pick_kind(int id){return (id-30000)/10;}
 static int chest_pick_tier(int id){return (id-30000)%10;}
 
 static const social_chest_info chest_default_info={.known=true,.rolls={1,2,3,3},
   .odds={{700,240,50,10},{550,320,110,20},{400,380,180,40},{250,400,270,80}},
   .pack_odds={{760,200,35,5},{620,290,75,15},{480,360,135,25},{330,420,200,50}},
-  .floor={0,0,0,0},.hit={450,580,680,820},.ultra={5,10,20,40},.vip_ultra={2,4,8,15},.coin_jackpot={5,10,20,40},.coin_hit={340,440,515,640},.jackpot_scales=800,.coins={{5,12},{15,30},{40,80},{150,300}},.vip_points=10};
+  .floor={0,0,0,0},.hit={450,580,680,820},.ultra={5,10,20,40},.vip_ultra={2,4,8,15},.vip_legendary={2,4,8,15},.vip_mythic={5,10,20,40},.coin_jackpot={5,10,20,40},.coin_hit={340,440,515,640},.jackpot_scales=800,.coins={{5,12},{15,30},{40,80},{150,300}},.vip_points=10};
 static const social_chest_info* chest_info(const social_snapshot* d){return d->wallet.chest_info.known?&d->wallet.chest_info:&chest_default_info;}
 static const int* chest_odds(const social_chest_info* c,int kind,int tier){
   if(kind==SOCIAL_CHEST_PACK)return c->pack_odds[tier-1];
   if(kind!=SOCIAL_CHEST_VIP)return c->odds[tier-1];
-  // VIP chests: Legendary folded into Epic, permanent VIP is their Ultra rare (backend chestTierOdds).
-  static int v[4][4];const int* o=c->odds[tier-1];v[tier-1][0]=o[0];v[tier-1][1]=o[1];v[tier-1][2]=o[2]+o[3];v[tier-1][3]=0;return v[tier-1];
+  // VIP chests: a small Legendary (a VIP 2 Pass), the rest of it Epic (backend chestTierOdds).
+  static int v[4][4];const int* o=c->odds[tier-1];int leg=c->vip_legendary[tier-1];if(leg>o[2]+o[3])leg=o[2]+o[3];
+  v[tier-1][0]=o[0];v[tier-1][1]=o[1];v[tier-1][2]=o[2]+o[3]-leg;v[tier-1][3]=leg;return v[tier-1];
 }
-// Per 10000 squares that hit: the Ultra rare, a tag slot (a permanent VIP in VIP chests).
+// Per 10000 squares that hit: the Ultra rare, a tag slot (a VIP 3 Pass in VIP chests).
 static int chest_ultra(const social_chest_info* c,int kind,int tier){
   if(kind!=SOCIAL_CHEST_VIP)return c->ultra[tier-1];
   return c->vip_ultra[tier-1]?c->vip_ultra[tier-1]:chest_default_info.vip_ultra[tier-1];
@@ -43,16 +57,19 @@ static int chest_ultra(const social_chest_info* c,int kind,int tier){
 static int chest_hit(const social_chest_info* c,int kind,int tier){int h=kind==SOCIAL_CHEST_COIN&&c->coin_hit[tier-1]?c->coin_hit[tier-1]:c->hit[tier-1];return h?h:1000;}
 // Scale chests' jackpot, per 100000 squares that hit (0 elsewhere and on older backends), checked before the tag slot.
 static int chest_jackpot(const social_chest_info* c,int kind,int tier){return kind==SOCIAL_CHEST_COIN&&c->jackpot_scales>0?c->coin_jackpot[tier-1]:0;}
-static int chest_ultra_item(int kind){return kind==SOCIAL_CHEST_VIP?SOCIAL_ITEM_VIP_PERMANENT:SOCIAL_ITEM_TAG_SLOT;}
+static int chest_ultra_item(int kind){return kind==SOCIAL_CHEST_VIP?SOCIAL_ITEM_VIP_PASS+3:SOCIAL_ITEM_TAG_SLOT;}
+// VIP chests' Mythic, an SVIP Pass, per 100000 squares that hit (0 elsewhere and on older backends), checked first.
+#define CHEST_MYTHIC 5
+#define CHEST_MYTHIC_ITEM (SOCIAL_ITEM_VIP_PASS+4)
+static int chest_mythic(const social_chest_info* c,int kind,int tier){return kind==SOCIAL_CHEST_VIP?c->vip_mythic[tier-1]:0;}
 
 static const char* chest_tier_name(int tier){static const char* const n[4]={"Bronze","Silver","Gold","Diamond"};return LocalizeLegacyText(n[(tier-1)&3]);}
-static const char* chest_kind_name(int kind){static const char* const n[SOCIAL_CHEST_KINDS]={"VIP Chest","Scale Chest","Avatar Chest","Card Chest","Profile Chest","Pack Chest"};return LocalizeLegacyText(n[kind>=1&&kind<=SOCIAL_CHEST_KINDS?kind-1:0]);}
-static const char* chest_kind_short(int kind){static const char* const n[SOCIAL_CHEST_KINDS]={"VIP","Scales","Avatar","Card","Profile","Packs"};return LocalizeLegacyText(n[kind>=1&&kind<=SOCIAL_CHEST_KINDS?kind-1:0]);}
+static const char* chest_kind_name(int kind){if(kind==SOCIAL_CHEST_CHOICE)return LocalizeText("TEXT_CHOICE_CRATE");static const char* const n[SOCIAL_CHEST_KINDS]={"VIP Chest","Scale Chest","Avatar Chest","Card Chest","Profile Chest","Pack Chest"};return LocalizeLegacyText(n[kind>=1&&kind<=SOCIAL_CHEST_KINDS?kind-1:0]);}
 static void chest_title(int kind,int tier,char* out,size_t size){snprintf(out,size,"%s %s",chest_tier_name(tier),chest_kind_name(kind));}
 // Rarity 4, Ultra rare: one more snake tag slot, from any chest (backend chestUltra).
-#define CHEST_RARITIES 5
-static const char* chest_rarity_name(int r){static const char* const n[CHEST_RARITIES]={"Common","Rare","Epic","Legendary","Ultra rare"};return LocalizeLegacyText(n[r>=0&&r<CHEST_RARITIES?r:0]);}
-static ImVec4 chest_rarity_color(int r){static const ImVec4 c[CHEST_RARITIES]={{.72f,.76f,.8f,1},{.31f,.64f,1,1},{.72f,.42f,1,1},{1,.69f,.18f,1},{1,.3f,.45f,1}};return c[r>=0&&r<CHEST_RARITIES?r:0];}
+#define CHEST_RARITIES 6
+static const char* chest_rarity_name(int r){static const char* const n[CHEST_RARITIES]={"Common","Rare","Epic","Legendary","Ultra rare","Mythic"};return LocalizeLegacyText(n[r>=0&&r<CHEST_RARITIES?r:0]);}
+static ImVec4 chest_rarity_color(int r){static const ImVec4 c[CHEST_RARITIES]={{.72f,.76f,.8f,1},{.31f,.64f,1,1},{.72f,.42f,1,1},{1,.69f,.18f,1},{1,.3f,.45f,1},{.3f,.95f,1,1}};return c[r>=0&&r<CHEST_RARITIES?r:0];}
 // Tooltips with room around their text.
 static void chest_tooltip_begin(void){igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,(ImVec2){12,10});igBeginTooltip();}
 static void chest_tooltip_end(void){igEndTooltip();igPopStyleVar(1);}
@@ -71,7 +88,7 @@ static ImVec4 chest_mix(ImVec4 a,ImVec4 b,float t){return (ImVec4){a.x+(b.x-a.x)
 static ImVec2 chest_rot(ImVec2 p,ImVec2 pivot,float angle){float c=cosf(angle),s=sinf(angle);ImVec2 d={p.x-pivot.x,p.y-pivot.y};return (ImVec2){pivot.x+d.x*c-d.y*s,pivot.y+d.x*s+d.y*c};}
 
 // The kind's emblem, a small picture centred on at.
-static ImVec4 chest_kind_color(int kind){static const ImVec4 c[SOCIAL_CHEST_KINDS]={{.62f,.36f,1,1},{1,.78f,.25f,1},{.35f,.7f,1,1},{.36f,.86f,.6f,1},{1,.45f,.7f,1},{1,.55f,.25f,1}};return c[kind>=1&&kind<=SOCIAL_CHEST_KINDS?kind-1:0];}
+static ImVec4 chest_kind_color(int kind){static const ImVec4 c[SOCIAL_CHEST_CHOICE]={{.62f,.36f,1,1},{1,.78f,.25f,1},{.35f,.7f,1,1},{.36f,.86f,.6f,1},{1,.45f,.7f,1},{1,.55f,.25f,1},{.3f,.95f,.8f,1}};return c[kind>=1&&kind<=SOCIAL_CHEST_CHOICE?kind-1:0];}
 static void chest_emblem(ImDrawList* draw,ImVec2 at,float r,int kind,ImU32 ink,float a){
   ImVec4 kc=chest_kind_color(kind);
   ImDrawList_AddCircleFilled(draw,at,r,rfx_u32((ImVec4){kc.x*.35f,kc.y*.35f,kc.z*.35f,1},.9f*a),24);ImDrawList_AddCircle(draw,at,r,ink,24,1.5f);
@@ -82,6 +99,7 @@ static void chest_emblem(ImDrawList* draw,ImVec2 at,float r,int kind,ImU32 ink,f
     case SOCIAL_CHEST_COIN:ImDrawList_AddCircleFilled(draw,at,s,rfx_u32((ImVec4){1,.82f,.3f,1},a),20);ImDrawList_AddCircle(draw,at,s*.68f,rfx_u32((ImVec4){.7f,.5f,.1f,1},a),20,1.5f);break;
     case SOCIAL_CHEST_AVATAR:ink=rfx_u32(chest_mix(kc,(ImVec4){1,1,1,1},.5f),a);ImDrawList_AddCircleFilled(draw,(ImVec2){at.x,at.y-s*.3f},s*.42f,ink,16);ImDrawList_PathArcTo(draw,(ImVec2){at.x,at.y+s*.75f},s*.75f,3.14159f,6.28318f,16);ImDrawList_PathFillConvex(draw,ink);break;
     case SOCIAL_CHEST_CARD:ink=rfx_u32(chest_mix(kc,(ImVec4){1,1,1,1},.5f),a);ImDrawList_AddRect(draw,(ImVec2){at.x-s,at.y-s*.6f},(ImVec2){at.x+s,at.y+s*.6f},ink,2,0,1.5f);ImDrawList_AddCircleFilled(draw,(ImVec2){at.x-s*.5f,at.y},s*.25f,ink,10);ImDrawList_AddLine(draw,(ImVec2){at.x-s*.1f,at.y-s*.15f},(ImVec2){at.x+s*.7f,at.y-s*.15f},ink,1.5f);ImDrawList_AddLine(draw,(ImVec2){at.x-s*.1f,at.y+s*.2f},(ImVec2){at.x+s*.45f,at.y+s*.2f},ink,1.5f);break;
+    case SOCIAL_CHEST_CHOICE:{ink=rfx_u32(chest_mix(kc,(ImVec4){1,1,1,1},.5f),a);ImVec2 tick[3]={{at.x-s*.6f,at.y},{at.x-s*.15f,at.y+s*.5f},{at.x+s*.65f,at.y-s*.5f}};ImDrawList_AddPolyline(draw,tick,3,ink,0,s*.3f);break;}
     case SOCIAL_CHEST_PROFILE:ink=rfx_u32(chest_mix(kc,(ImVec4){1,1,1,1},.5f),a);ImDrawList_AddRect(draw,(ImVec2){at.x-s*.75f,at.y-s},(ImVec2){at.x+s*.75f,at.y+s},ink,2,0,1.5f);ImDrawList_AddCircleFilled(draw,(ImVec2){at.x,at.y-s*.3f},s*.3f,ink,10);ImDrawList_AddLine(draw,(ImVec2){at.x-s*.4f,at.y+s*.35f},(ImVec2){at.x+s*.4f,at.y+s*.35f},ink,1.5f);break;
     default:ink=rfx_u32(chest_mix(kc,(ImVec4){1,1,1,1},.4f),a);for(int i=0;i<4;i++){float x=at.x+(i%2?.08f:-.86f)*s,y=at.y+(i/2?.08f:-.86f)*s;ImDrawList_AddRectFilled(draw,(ImVec2){x,y},(ImVec2){x+s*.78f,y+s*.78f},ink,2,0);}
   }
@@ -125,8 +143,8 @@ static void chest_draw(ImDrawList* draw,ImVec2 c,float size,int kind,int tier,fl
   ImVec2 rim0=chest_rot((ImVec2){x0,seam},hinge,angle),rim1=chest_rot((ImVec2){x1,seam},hinge,angle);rim0.y-=lift;rim1.y-=lift;
   ImDrawList_AddLine(draw,rim0,rim1,light,band);
   if(tier==4)for(int k=0;k<3;k++){ImVec2 a=chest_rot((ImVec2){c.x+(k-1)*w*.18f,seam-lid_h*.15f},hinge,angle),b=chest_rot((ImVec2){c.x+(k-1)*w*.1f,seam-lid_h*.85f},hinge,angle);a.y-=lift;b.y-=lift;ImDrawList_AddLine(draw,a,b,rfx_u32(L.light,alpha*.5f),1);}
-  // The kind's emblem on the lid, until it turns away.
-  if(open<.45f){ImVec2 e=chest_rot((ImVec2){c.x,seam-lid_h*.5f},hinge,angle);e.y-=lift;chest_emblem(draw,e,size*.13f,kind,light,alpha*(1-open*2));}
+  // The kind's emblem, centred on the lower half of the body (S4, 2026-12-06).
+  chest_emblem(draw,(ImVec2){c.x,seam+h*.56f},size*.105f,kind,light,alpha);
   // The lock on the seam: a gem on Gold and Diamond.
   if(open<.2f){float lw=size*.09f;ImVec2 lo={c.x-lw*.5f,seam-lw*.35f},hi={c.x+lw*.5f,seam+lw*.75f};
     ImDrawList_AddRectFilled(draw,lo,hi,metal,lw*.2f,0);ImDrawList_AddRect(draw,lo,hi,dark,lw*.2f,0,1);
@@ -161,13 +179,13 @@ static void chest_reward_name(const social_snapshot* d,const social_chest_reward
   const social_decoration* deco=decoration_item(x->kind)?decoration_find(d,x->kind):NULL;
   if(deco){snprintf(out,size,"%s (%s)",deco->name,decoration_category(deco->category));return;}
   for(size_t i=0;i<d->decoration_pack_count;i++)if(d->decoration_packs[i].id==x->kind){snprintf(out,size,"%s (%s)",d->decoration_packs[i].name,LocalizeLegacyText("Pack"));return;}
-  if(x->kind==SOCIAL_ITEM_QUEST_POINTS){snprintf(out,size,"%d %s%s",x->amount,LocalizeLegacyText("Scales"),x->dup?LocalizeLegacyText(" (duplicate decoration)"):"");return;}
+  if(x->kind==SOCIAL_ITEM_QUEST_POINTS){char dn[24];snprintf(out,size,"%s %s%s",ui_dotted(x->amount,dn,sizeof(dn)),LocalizeLegacyText("Scales"),x->dup?LocalizeLegacyText(" (duplicate decoration)"):"");return;}
   snprintf(out,size,"%s",gift_item_name(x->kind));
 }
 
 // The Chest Lab's offline roll: the same tables and pools as the backend (chests.go chestPools, fillPools).
 static int chest_lab_pool(const social_snapshot* d,int kind,int rarity,int* out,int max){
-  if(kind==SOCIAL_CHEST_VIP){static const int v[4]={SOCIAL_ITEM_QUEST_POINTS,SOCIAL_ITEM_VIP7,SOCIAL_ITEM_VIP30,SOCIAL_ITEM_VIP30};out[0]=v[rarity];return 1;}
+  if(kind==SOCIAL_CHEST_VIP){static const int v[4]={SOCIAL_ITEM_QUEST_POINTS,SOCIAL_ITEM_VIP7,SOCIAL_ITEM_VIP30,SOCIAL_ITEM_VIP_PASS+2};out[0]=v[rarity];return 1;}
   if(kind==SOCIAL_CHEST_COIN){out[0]=SOCIAL_ITEM_QUEST_POINTS;return 1;}
   int category=kind==SOCIAL_CHEST_AVATAR?1:kind==SOCIAL_CHEST_CARD?2:kind==SOCIAL_CHEST_PROFILE?4:0;
   // Decorations (or packs for Epic and Legendary pack rolls), cheapest first, cut in quarters (halves for packs).
@@ -193,6 +211,7 @@ static void chest_lab_roll(const social_snapshot* d,int kind,int tier,int count,
   for(int c=0;c<count;c++)for(int roll=0;roll<info->rolls[tier-1]&&o->item_count<SOCIAL_CHEST_ITEMS;roll++){
     social_chest_reward* x=&o->items[o->item_count++];
     if(rand()%1000>=hit){*x=(social_chest_reward){.chest=c,.miss=true};continue;}
+    if(((unsigned)rand()<<15^(unsigned)rand())%100000<(unsigned)chest_mythic(info,kind,tier)){*x=(social_chest_reward){.kind=CHEST_MYTHIC_ITEM,.amount=1,.rarity=CHEST_MYTHIC,.chest=c};continue;}
     if(((unsigned)rand()<<15^(unsigned)rand())%100000<(unsigned)chest_jackpot(info,kind,tier)){*x=(social_chest_reward){.kind=SOCIAL_ITEM_QUEST_POINTS,.amount=info->jackpot_scales,.rarity=4,.chest=c};continue;}
     if(rand()%10000<chest_ultra(info,kind,tier)){*x=(social_chest_reward){.kind=chest_ultra_item(kind),.amount=1,.rarity=4,.chest=c};continue;}
     int floor=roll==info->rolls[tier-1]-1?info->floor[tier-1]:0,total=0;for(int r=floor;r<4;r++)total+=odds[r];
@@ -212,19 +231,41 @@ static void chest_lab_roll(const social_snapshot* d,int kind,int tier,int count,
 static struct {
   bool on,lab,waiting,summary,stopping,landed;int kind,tier,count,from_seq;double asked,summary_at,last,start,ts,landed_at;
   bool replay;char who[64]; // a shared opening played again, and whose it was
-  float ps,pend; // where the strip was when it began to slow, and where it stops
+  float ps,pend,ease; // where the strip was when it began to slow, where it stops, and how far the slow-down is (0-1)
   social_chest_open result;
   int pool[4][64],pool_n[4]; // what the strip shows besides the results
   rfx_spark sparks[400];int spark_count;
+  int daily,daily_squares; // the VIP daily chest: its level and squares, 0 for any other chest
+  bool tease; // S8: a Legendary drawn just past the squares; display only
 } chest_fx;
+// Squares on the strip: the tier's (up to 3), or the daily chest's (up to 5).
+static int chest_fx_squares(const social_snapshot* d){
+  int n=chest_fx.daily?(chest_fx.result.squares>0?chest_fx.result.squares:chest_fx.daily_squares):chest_info(d)->rolls[chest_fx.tier-1];
+  int most=chest_fx.daily?5:3;return n<1?1:n>most?most:n;
+}
 static void chest_fx_begin(const social_snapshot* d,int kind,int tier,int count,bool lab){
-  memset(&chest_fx.result,0,sizeof(chest_fx.result));
+  memset(&chest_fx.result,0,sizeof(chest_fx.result));chest_fx.daily=chest_fx.daily_squares=0;
   chest_fx.on=true;chest_fx.lab=lab;chest_fx.replay=false;chest_fx.kind=kind;chest_fx.tier=tier;chest_fx.count=count;chest_fx.asked=chest_fx.start=igGetTime();chest_fx.summary=false;chest_fx.spark_count=0;
   chest_fx.stopping=chest_fx.landed=false;chest_fx.from_seq=d->wallet.chest_open.seq;chest_fx.waiting=!lab;
+  // About 1 in 8 Bronze to Gold openings [Claude default]. The result is the server's; only the neighbour tile changes.
+  chest_fx.tease=tier<=3&&rand()%8==0;
   for(int r=0;r<4;r++)chest_fx.pool_n[r]=chest_lab_pool(d,kind,r,chest_fx.pool[r],64);
   if(lab)chest_lab_roll(d,kind,tier,count,&chest_fx.result);
   // Reward animations turned off: straight to the rewards.
   if(!reward_fx_enabled()&&!chest_fx.waiting){chest_fx.summary=true;chest_fx.summary_at=igGetTime();}
+}
+static void chest_fx_title(char* out,size_t size){
+  if(chest_fx.daily)snprintf(out,size,LocalizeText("TEXT_VIP_DAILY_CHEST"),ui_social_vip_level_name(chest_fx.daily));
+  else chest_title(chest_fx.kind,chest_fx.tier,out,size);
+}
+// The VIP daily chest of a level, claimed now: the strip shows Scales and decorations while the server rolls it.
+static int chest_daily_tier(int squares){return squares>=5?4:squares>=3?3:squares<1?1:squares;}
+static void chest_fx_begin_daily(const social_snapshot* d,int level,int squares){
+  chest_fx_begin(d,SOCIAL_CHEST_VIP,chest_daily_tier(squares),1,false);
+  chest_fx.daily=level;chest_fx.daily_squares=squares;chest_fx.tease=false;
+  chest_fx.pool[0][0]=chest_fx.pool[1][0]=SOCIAL_ITEM_QUEST_POINTS;chest_fx.pool_n[0]=chest_fx.pool_n[1]=1;
+  chest_fx.pool_n[2]=chest_lab_pool(d,SOCIAL_CHEST_AVATAR,1,chest_fx.pool[2],64);chest_fx.pool_n[3]=chest_lab_pool(d,SOCIAL_CHEST_AVATAR,3,chest_fx.pool[3],64);
+  for(int r=2;r<4;r++)if(!chest_fx.pool_n[r]){chest_fx.pool[r][0]=SOCIAL_ITEM_QUEST_POINTS;chest_fx.pool_n[r]=1;}
 }
 // Plays a shared opening again: the same strip stop and the same list.
 static void chest_fx_replay(const social_snapshot* d,const social_chest_open* o,const char* who){
@@ -237,7 +278,7 @@ static void chest_open_request(const social_snapshot* d,int kind,int tier,int co
 }
 // Errors from the backend end the waiting opening.
 static void chest_feedback(void){
-  if((service.feedback_action==SOCIAL_OPEN_CHEST||service.feedback_action==SOCIAL_FREE_CHEST)&&service.feedback_error&&chest_fx.on&&chest_fx.waiting)chest_fx.on=false;
+  if((service.feedback_action==SOCIAL_OPEN_CHEST||service.feedback_action==SOCIAL_FREE_CHEST||service.feedback_action==SOCIAL_VIP_DAILY)&&service.feedback_error&&chest_fx.on&&chest_fx.waiting)chest_fx.on=false;
 }
 static void chest_spark_burst(ImVec2 at,float u,ImVec4 c,int n){
   for(int i=0;i<n&&chest_fx.spark_count<400;i++){float a=rfx_rand()*6.28318f,s=(120+rfx_rand()*380)*u;
@@ -249,19 +290,32 @@ static const social_chest_reward* chest_fx_result(int k){int n=0;for(int i=0;i<c
 static unsigned chest_hash(int a,int b,int c){unsigned h=(unsigned)a*73856093u^(unsigned)b*19349663u^(unsigned)c*83492791u;h^=h>>13;h*=0x5bd1e995u;h^=h>>15;return h;}
 static social_chest_reward chest_filler(int i){
   unsigned h=chest_hash(chest_fx.kind*7+1,chest_fx.tier+3,i);social_chest_reward x={0};
-  if(h%100<34){x.miss=true;return x;}
-  if((h>>24)%70==0){x.kind=chest_ultra_item(chest_fx.kind);x.amount=1;x.rarity=4;
+  if(h%100<34&&!chest_fx.daily){x.miss=true;return x;}
+  if((h>>24)%70==0&&!chest_fx.daily){x.kind=chest_ultra_item(chest_fx.kind);x.amount=1;x.rarity=4;
     // Scale chests tease their jackpot now and then too.
     if(chest_fx.kind==SOCIAL_CHEST_COIN&&(h>>4)&1){x.kind=SOCIAL_ITEM_QUEST_POINTS;x.amount=chest_info(social_service_get(&service))->jackpot_scales;if(x.amount<=0)x.amount=800;}
+    // and VIP chests their SVIP Pass.
+    if(chest_fx.kind==SOCIAL_CHEST_VIP&&(h>>4)%3==0){x.kind=CHEST_MYTHIC_ITEM;x.rarity=CHEST_MYTHIC;}
     return x;}
-  unsigned w=(h>>8)%100;int rarity=w<50?0:w<78?1:w<93?2:3;if(chest_fx.kind==SOCIAL_CHEST_VIP&&rarity==3)rarity=2;
+  unsigned w=(h>>8)%100;int rarity=w<50?0:w<78?1:w<93?2:3;
   while(rarity>0&&!chest_fx.pool_n[rarity])rarity--;
   if(!chest_fx.pool_n[rarity]){x.miss=true;return x;}
   x.rarity=rarity;x.kind=chest_fx.pool[rarity][(h>>16)%chest_fx.pool_n[rarity]];x.amount=1;
   const social_chest_info* info=chest_info(social_service_get(&service));
   if(chest_fx.kind==SOCIAL_CHEST_COIN)x.amount=info->coins[rarity][(h>>20)&1];
   if(chest_fx.kind==SOCIAL_CHEST_VIP&&x.kind==SOCIAL_ITEM_QUEST_POINTS)x.amount=info->vip_points;
+  if(chest_fx.daily&&x.kind==SOCIAL_ITEM_QUEST_POINTS){const social_vip_level* v=&social_service_get(&service)->wallet.vip_level;int k=chest_fx.daily-1;
+    x.amount=v->daily_scales[k][rarity>0]>0?v->daily_scales[k][rarity>0]:1+rarity*2;}
   return x;
+}
+// The near-miss tile, unless the first chest already won a Legendary or better.
+static bool chest_tease_item(const social_snapshot* d,int squares,social_chest_reward* out){
+  for(int k=0;k<squares;k++){const social_chest_reward* r=chest_fx_result(k);if(r&&!r->miss&&r->rarity>=3)return false;}
+  social_chest_reward x={.amount=1,.rarity=3};
+  if(!chest_fx.pool_n[3]){x.kind=chest_ultra_item(chest_fx.kind);x.rarity=4;}
+  else x.kind=chest_fx.pool[3][chest_hash(chest_fx.kind,chest_fx.tier,chest_fx.from_seq)%chest_fx.pool_n[3]];
+  if(chest_fx.kind==SOCIAL_CHEST_COIN&&x.rarity==3)x.amount=chest_info(d)->coins[3][1];
+  *out=x;return true;
 }
 // An empty slot: a dim dash.
 static void chest_blank(ImDrawList* draw,ImVec2 c,float side,float a){
@@ -283,7 +337,7 @@ static void chest_fx_summary(const social_snapshot* d,ImDrawList* draw,ImVec2 vp
   rfx_glow(draw,(ImVec2){(lo.x+hi.x)*.5f,lo.y+40},220*u,L.metal,.16f*in);
   ImDrawList_AddRectFilled(draw,lo,hi,rfx_u32((ImVec4){.05f,.06f,.08f,1},.94f*in),14,0);ImDrawList_AddRect(draw,lo,hi,rfx_u32(L.metal,.7f*in),14,0,2);
   chest_draw(draw,(ImVec2){lo.x+50,lo.y+62},56,chest_fx.kind,chest_fx.tier,.35f,.5f,in,(float)igGetTime());
-  char title[128],line[200];chest_title(chest_fx.kind,chest_fx.tier,title,sizeof(title));
+  char title[128],line[200];chest_fx_title(title,sizeof(title));
   snprintf(line,sizeof(line),LocalizeLegacyText("%d x %s: %d of %d squares hit"),chest_fx.count,title,n,chest_fx.result.item_count);
   ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;
   char heading[128];if(chest_fx.replay&&chest_fx.who[0])snprintf(heading,sizeof(heading),LocalizeLegacyText(n?"%s's rewards":"No luck for %s"),chest_fx.who);
@@ -314,7 +368,7 @@ static void chest_fx_summary(const social_snapshot* d,ImDrawList* draw,ImVec2 vp
       ImDrawList_AddText_Vec2(draw,(ImVec2){x+14,tally_y-igGetFontSize()*.5f},rfx_u32(chest_rarity_color(j),in),tally,NULL);ImVec2 ts;igCalcTextSize(&ts,tally,NULL,false,-1);x+=ts.x+30;}
     if(k[CHEST_RARITIES]){snprintf(tally,sizeof(tally),LocalizeLegacyText("%d missed"),k[CHEST_RARITIES]);ImDrawList_AddText_Vec2(draw,(ImVec2){x,tally_y-igGetFontSize()*.5f},rfx_u32((ImVec4){.5f,.53f,.58f,1},in),tally,NULL);}}
   // A real opening can be shared (it closes this and asks where); a replay or a Lab roll only closes.
-  const char* collect=LocalizeLegacyText(n&&!chest_fx.replay?"Collect":"Close"),*share=LocalizeLegacyText("Share in chat");bool can_share=!chest_fx.lab&&!chest_fx.replay;
+  const char* collect=LocalizeLegacyText(n&&!chest_fx.replay?"Collect":"Close"),*share=LocalizeLegacyText("Share in chat");bool can_share=!chest_fx.lab&&!chest_fx.replay&&!chest_fx.daily;
   float bw=action_width(collect)+(can_share?action_width(share)+igGetStyle()->ItemSpacing.x:0);
   igSetCursorScreenPos((ImVec2){lo.x+(pw-bw)*.5f,buttons_y-igGetFrameHeight()*.5f});
   if(can_share){if(ui_social_theme_button(share,(ImVec2){0,0})&&t>.3f){chest_fx.on=false;chest_share_open_result(chest_fx.kind,chest_fx.tier,chest_fx.count);}igSameLine(0,-1);}
@@ -323,18 +377,20 @@ static void chest_fx_summary(const social_snapshot* d,ImDrawList* draw,ImVec2 vp
 
 // The strip: 17 cells in a row, the squares outlined in the middle, faded at both ends.
 static void chest_fx_strip(const social_snapshot* d,ImDrawList* draw,ImVec2 c,float u,float local,float spin_from,float appear,ImVec2 vs){
-  const social_chest_info* info=chest_info(d);int squares=info->rolls[chest_fx.tier-1];if(squares<1)squares=1;if(squares>3)squares=3;
+  int squares=chest_fx_squares(d);
   chest_look L=chest_tier_look(chest_fx.tier);double now=igGetTime();float a=appear;
   float cell=fminf(84*u,(vs.x-40)/CHEST_STRIP),inner=cell*.84f,w=cell*CHEST_STRIP;
   ImVec2 lo={c.x-w*.5f,c.y-cell*.62f},hi={c.x+w*.5f,c.y+cell*.62f};
   // The strip's position, in cells: full speed, then (once the result is here) an ease-out that starts at that speed
   // and stops with the results under the squares. Two squares sit half a cell apart from the middle, so the stop does too.
-  if(!chest_fx.waiting&&!chest_fx.stopping&&local>=spin_from+.5f){chest_fx.stopping=true;chest_fx.ts=chest_fx.start+spin_from+.5f;
-    chest_fx.ps=CHEST_SPIN_SPEED*.5f;chest_fx.pend=ceilf(chest_fx.ps+26)+(squares%2?0:.5f);}
+  // B10: the slow-down starts where the strip is now (a late result used to snap it back and stop it almost at
+  // once) and runs on clamped frame time, so a stall or a lost focus never skips it either.
+  if(!chest_fx.waiting&&!chest_fx.stopping&&local>=spin_from+.5f){chest_fx.stopping=true;chest_fx.ts=now;chest_fx.ease=0;
+    chest_fx.ps=CHEST_SPIN_SPEED*(local-spin_from);chest_fx.pend=ceilf(chest_fx.ps+26)+(squares%2?0:.5f);}
   float p=0;
   if(local<spin_from)p=0;
   else if(!chest_fx.stopping)p=CHEST_SPIN_SPEED*(local-spin_from);
-  else{float dist=chest_fx.pend-chest_fx.ps,dur=4*dist/CHEST_SPIN_SPEED,x=fminf(1,(float)(now-chest_fx.ts)/dur);p=chest_fx.ps+dist*(1-powf(1-x,4));
+  else{float dist=chest_fx.pend-chest_fx.ps,dur=4*dist/CHEST_SPIN_SPEED;chest_fx.ease=fminf(1,chest_fx.ease+fminf(.05f,igGetIO_Nil()->DeltaTime)/dur);float x=chest_fx.ease;p=chest_fx.ps+dist*(1-powf(1-x,4));
     if(x>=1&&!chest_fx.landed){chest_fx.landed=true;chest_fx.landed_at=now;
       for(int k=0;k<squares;k++){const social_chest_reward* r=chest_fx_result(k);if(!r||r->miss)continue;float sx=c.x+(k-(squares-1)*.5f)*cell;
         ImVec4 rc=chest_rarity_color(r->rarity);chest_spark_burst((ImVec2){sx,c.y},u*.8f,rc,22+r->rarity*26);rfx_ring((ImVec2){sx,c.y},inner*.7f,rc);}}}
@@ -347,6 +403,8 @@ static void chest_fx_strip(const social_snapshot* d,ImDrawList* draw,ImVec2 c,fl
   for(int i=first;i<=last;i++){float x=c.x+(p-i)*cell;if(x<lo.x-cell||x>hi.x+cell)continue;
     social_chest_reward sym=chest_filler(i<0?-i+1000:i);
     if(chest_fx.stopping)for(int k=0;k<squares;k++){float off=k-(squares-1)*.5f;if(fabsf(chest_fx.pend-off-i)<.01f){const social_chest_reward* r=chest_fx_result(k);if(r)sym=*r;}}
+    // The next item in, just left of the squares, when the strip stops.
+    if(chest_fx.tease&&chest_fx.stopping&&fabsf(chest_fx.pend+(squares-1)*.5f+1-i)<.01f){social_chest_reward t;if(chest_tease_item(d,squares,&t))sym=t;}
     // Fading out towards both ends.
     float edge=fminf(1,fminf(x-lo.x,hi.x-x)/(cell*3));float sa=a*fmaxf(0,edge)*(moving?.85f:1);ImVec2 sc={x,c.y};
     if(sym.miss)chest_blank(draw,sc,inner,sa);else chest_reward_icon(d,draw,(ImVec2){sc.x-inner*.5f,sc.y-inner*.5f},inner,&sym,sa);}
@@ -372,7 +430,7 @@ static void chest_fx_draw(void){
   double now=igGetTime();float dt=chest_fx.last>0?(float)(now-chest_fx.last):0;chest_fx.last=now;if(dt>.05f)dt=.05f;
   // The real rewards arrive with the snapshot; the strip runs at full speed until then.
   if(chest_fx.waiting){const social_chest_open* o=&d->wallet.chest_open;
-    if(o->seq>chest_fx.from_seq&&o->kind==chest_fx.kind&&o->tier==chest_fx.tier){chest_fx.result=*o;chest_fx.count=o->count;chest_fx.waiting=false;
+    if(o->seq>chest_fx.from_seq&&o->kind==chest_fx.kind&&o->tier==chest_fx.tier&&(o->daily>0)==(chest_fx.daily>0)){chest_fx.result=*o;chest_fx.count=o->count;chest_fx.waiting=false;
       if(!reward_fx_enabled()){chest_fx.summary=true;chest_fx.summary_at=now;}}
     else if(now-chest_fx.asked>15){chest_fx.on=false;show_toast(LocalizeLegacyText("The chest could not be opened. Try again."),true);return;}}
   ImGuiViewport* v=igGetMainViewport();ImVec2 vp=v->Pos,vs=v->Size;float u=fminf(1.2f,fminf(vs.x,vs.y)/620);
@@ -393,7 +451,7 @@ static void chest_fx_draw(void){
     float open=fminf(1,fmaxf(0,(local-drop)/open_t)),appear=fminf(1,fmaxf(0,(local-drop)/(open_t*1.4f)));
     ImVec2 mc={vp.x+vs.x*.5f,vp.y+vs.y*.44f+(1-rfx_back_out(appear))*vs.y*.2f};
     // The best item that stopped in a square lights the room: rays in its rarity colour.
-    const social_chest_info* info=chest_info(d);int squares=info->rolls[chest_fx.tier-1];if(squares>3)squares=3;
+    int squares=chest_fx_squares(d);
     int best=-1;for(int k=0;chest_fx.landed&&k<squares;k++){const social_chest_reward* x=chest_fx_result(k);if(x&&!x->miss&&x->rarity>best)best=x->rarity;}
     if(best>=1){ImVec4 rc=chest_rarity_color(best);ImVec2 uv;igGetFontTexUvWhitePixel(&uv);
       for(int r=0;r<10+best*3;r++){float an=(float)now*.5f+r*6.28318f/(10+best*3),len=(320+best*70)*u,wd=(16+best*4)*u;ImVec2 dir={sinf(an),-cosf(an)},sd={-dir.y,dir.x};
@@ -411,7 +469,7 @@ static void chest_fx_draw(void){
       ImDrawList_AddCircleFilled(draw,p->p,p->size,rfx_u32(p->c,1-p->age/p->life),8);chest_fx.sparks[keep++]=*p;}chest_fx.spark_count=keep;}
     rfx_rings_draw(draw);
     // The chest's name (and how many), and the hint.
-    char head[128],title[96];chest_title(chest_fx.kind,chest_fx.tier,title,sizeof(title));
+    char head[128],title[96];chest_fx_title(title,sizeof(title));
     if(chest_fx.count>1)snprintf(head,sizeof(head),"%d x %s",chest_fx.count,title);else snprintf(head,sizeof(head),"%s",title);
     rfx_text(draw,22*fmaxf(u,.8f),(ImVec2){vp.x+vs.x*.5f,vp.y+40*u},rfx_u32(L.light,1),head,0);
     if(chest_fx.lab)rfx_text(draw,igGetFontSize(),(ImVec2){vp.x+vs.x*.5f,vp.y+40*u+28},rfx_u32((ImVec4){1,.55f,.3f,1},1),LocalizeLegacyText("CHEST LAB (test)"),0);
@@ -446,11 +504,59 @@ static void chest_share_popup(const social_snapshot* d){
   igEndPopup();
 }
 // How many more chests of a tier may be bought today, -1 for no limit.
+static int chest_buy_left(const social_snapshot* d,int kind,int tier);
+static bool chest_buy_day_ended(const social_snapshot* d);
+// Reset Limit asks first, with what it costs right now.
+static struct {int kind,tier;bool request;} chest_reset;
+static void chest_reset_open(int kind,int tier){chest_reset.kind=kind;chest_reset.tier=tier;chest_reset.request=true;}
+static void chest_reset_popup(const social_snapshot* d){
+  if(chest_reset.request){igOpenPopup_Str("##chest_reset",0);chest_reset.request=false;}
+  igSetNextWindowSize((ImVec2){380,0},ImGuiCond_Appearing);
+  if(!igBeginPopupModal("##chest_reset",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar))return;
+  int kind=chest_reset.kind,tier=chest_reset.tier;
+  // Past midnight UTC (or bought elsewhere) the limit may be open again: nothing to pay for then.
+  bool locked=!chest_buy_day_ended(d)&&d->wallet.chest_cost[kind-1][tier-1]>0&&chest_buy_left(d,kind,tier)==0;
+  int cost=locked?d->wallet.chest_reset_cost[tier-1]:0;
+  char title[96];chest_title(kind,tier,title,sizeof(title));
+  ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);igDummy((ImVec2){room.x,96});
+  chest_draw(igGetWindowDrawList(),(ImVec2){at.x+room.x*.5f,at.y+52},110,kind,tier,0,0,1,(float)igGetTime());
+  centered_heading(LocalizeText("TEXT_CHEST_RESET_LIMIT"),(ImVec4){1,.88f,.5f,1});centered_heading(title,(ImVec4){.8f,.85f,.92f,1});igSpacing();
+  igPushTextWrapPos(igGetCursorPosX()+room.x);
+  if(!locked||cost<=0){
+    igTextUnformatted(LocalizeText(locked?"TEXT_CHEST_RESET_UNAVAILABLE":"TEXT_CHEST_RESET_NEW_DAY"),NULL);igPopTextWrapPos();igSpacing();
+    const char* ok=LocalizeLegacyText("OK");center_row(action_width(ok));if(colored_action(ok,true))igCloseCurrentPopup();
+    igEndPopup();return;
+  }
+  char text[256];snprintf(text,sizeof(text),LocalizeText("TEXT_CHEST_RESET_CONFIRM"),cost);igTextUnformatted(text,NULL);igPopTextWrapPos();
+  {char glyph[5],price[48];emoji_utf8(0xe93b,glyph);{char dn[24];snprintf(price,sizeof(price),"%s %s",glyph,ui_dotted(cost,dn,sizeof(dn)));}igSpacing();centered_heading(price,(ImVec4){1,.82f,.4f,1});}
+  igSpacing();
+  const char* yes=LocalizeText("TEXT_CHEST_RESET_LIMIT");const char* no=LocalizeText("TEXT_CANCEL_19766ED6");
+  center_row(action_width(yes)+action_width(no)+igGetStyle()->ItemSpacing.x);
+  bool afford=d->self_points>=cost;
+  igBeginDisabled(!afford||!d->available);
+  if(colored_action(yes,true)&&run((social_command){.action=SOCIAL_RESET_CHEST_LIMIT,.item_id=(social_id)kind,.value=tier,.team_id=(social_id)cost,.duration_seconds=d->wallet.chest_day_end}))igCloseCurrentPopup();
+  igEndDisabled();
+  if(!afford&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(cost-d->self_points));
+  igSameLine(0,-1);if(igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"),(ImVec2){0,0}))igCloseCurrentPopup();
+  igEndPopup();
+}
 static int chest_buy_left(const social_snapshot* d,int kind,int tier){
   int limit=d->wallet.chest_limit[tier-1],left=limit>0?(limit>d->wallet.chest_bought[tier-1]?limit-d->wallet.chest_bought[tier-1]:0):-1;
-  // The kind's own limit (Diamond Scale chests) on top.
+  // The kind's own limit on top. Since 2026-12-06 every limit is per kind and the shared one is 0.
   int own=d->wallet.chest_kind_limit[kind-1][tier-1];if(own>0){int l=own>d->wallet.chest_kind_bought[kind-1][tier-1]?own-d->wallet.chest_kind_bought[kind-1][tier-1]:0;if(left<0||l<left)left=l;}
   return left;
+}
+static bool chest_buy_day_ended(const social_snapshot* d){return d->wallet.chest_day_end>0&&time(NULL)>=d->wallet.chest_day_end;}
+static int chest_reset_tier(const social_snapshot* d,int kind){
+  if(chest_buy_day_ended(d))return 0;
+  for(int tier=1;tier<=4;tier++)
+    if(d->wallet.chest_cost[kind-1][tier-1]>0&&d->wallet.chest_reset_cost[tier-1]>0&&chest_buy_left(d,kind,tier)==0)return tier;
+  return 0;
+}
+static int chest_reset_kind(const social_snapshot* d){
+  if(ui_settings_seen(CHEST_RESET_KEY))return 0;
+  for(int kind=1;kind<=SOCIAL_CHEST_KINDS;kind++)if(chest_reset_tier(d,kind))return kind;
+  return 0;
 }
 // "5h 12m" until the next UTC day (the limits and the free draw start again then).
 static void chest_day_left(const social_snapshot* d,char* out,size_t size){
@@ -477,53 +583,129 @@ static void chest_chat_card(const social_snapshot* d,const social_message* m){
   igPushID_Int((int)m->id);igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){L.body_dark.x*.6f,L.body_dark.y*.6f,L.body_dark.z*.6f,1});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){L.metal.x,L.metal.y,L.metal.z,.6f});
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){12,8}));
   ImVec2 room;igGetContentRegionAvail(&room);
-  ui_social_begin_child("##chest_card",(ImVec2){fminf(340,room.x),0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar);
-  ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){76,56});chest_draw(igGetWindowDrawList(),(ImVec2){at.x+38,at.y+30},68,kind,tier,opened?.35f:0,opened?.35f:0,1,(float)igGetTime());
-  igSameLine(0,10);igBeginGroup();igTextColored(L.light,"%s",chest_tier_name(tier));igPushTextWrapPos(0);igTextUnformatted(line,NULL);igPopTextWrapPos();
-  if(opened){char hits[96];snprintf(hits,sizeof(hits),LocalizeLegacyText("%d of %d squares hit"),m->chest_card.hits,m->chest_card.squares);igTextDisabled("%s",hits);
-    if(m->chest_card.best>=0){igSameLine(0,6);igTextColored(chest_rarity_color(m->chest_card.best),"%s",chest_rarity_name(m->chest_card.best));}
-    // The newest SOCIAL_CHEST_SHARES openings are kept; older cards only tell what happened.
-    const social_chest_open* o=chest_shared_open(d,m->id);const social_profile* who=social_get_profile(d,m->sender_id);
-    igBeginDisabled(!o);if(igSmallButton(LocalizeLegacyText("Watch"))&&o)chest_fx_replay(d,o,who?(who->name[0]?who->name:who->handle):"");igEndDisabled();
-    if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip("%s",LocalizeLegacyText(o?"Watch this opening again, with every item it gave.":"This opening is too old to watch again."));
-    igSameLine(0,-1);}
-  const char* get=LocalizeLegacyText("Get one");if(igSmallButton(get)){rewards_open_store();store_page_request=STORE_PAGE_CHESTS+kind;}
-  igEndGroup();
+  // Match the message column like gift cards, without overflowing a narrow chat.
+  float width=fmaxf(1,fminf(room.x,fmaxf(220,room.x-60)));
+  if(ui_social_begin_child("##chest_card",(ImVec2){width,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar)){
+    ImVec2 at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);
+    float art=fminf(46,room.x*.23f),top=art*(opened?.82f:.68f);
+    float art_width=art*1.42f,art_height=top+art*.68f;
+    igDummy((ImVec2){art_width,art_height});
+    igSameLine(0,fminf(10,room.x*.06f));
+    igBeginGroup();
+    igPushTextWrapPos(0);
+    igTextColored(L.light,"%s",chest_tier_name(tier));
+    igTextUnformatted(line,NULL);
+    const char* get=LocalizeLegacyText("Get one");
+    if(opened){
+      char hits[96];snprintf(hits,sizeof(hits),LocalizeLegacyText("%d of %d squares hit"),m->chest_card.hits,m->chest_card.squares);
+      igTextDisabled("%s",hits);
+      if(m->chest_card.best>=0){
+        const char* rarity=chest_rarity_name(m->chest_card.best);
+        ImVec2 end,size;igGetItemRectMax(&end);igCalcTextSize(&size,rarity,NULL,false,-1);
+        if(end.x+6+size.x<=at.x+room.x)igSameLine(0,6);
+        igTextColored(chest_rarity_color(m->chest_card.best),"%s",rarity);
+      }
+      // The newest SOCIAL_CHEST_SHARES openings are kept; older cards only tell what happened.
+      const social_chest_open* o=chest_shared_open(d,m->id);const social_profile* who=social_get_profile(d,m->sender_id);
+      igBeginDisabled(!o);if(igSmallButton(LocalizeLegacyText("Watch"))&&o)chest_fx_replay(d,o,who?(who->name[0]?who->name:who->handle):"");igEndDisabled();
+      if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip("%s",LocalizeLegacyText(o?"Watch this opening again, with every item it gave.":"This opening is too old to watch again."));
+      ImVec2 end;igGetItemRectMax(&end);
+      if(end.x+igGetStyle()->ItemSpacing.x+action_width(get)<=at.x+room.x)igSameLine(0,-1);
+    }
+    if(igSmallButton(get)){rewards_open_store();store_page_request=STORE_PAGE_CHESTS+kind;}
+    igPopTextWrapPos();
+    igEndGroup();
+
+    // The lid extends farther above the draw point when open.
+    ImVec2 end;igGetItemRectMax(&end);
+    float row_height=fmaxf(art_height,end.y-at.y);
+    ImVec2 center={at.x+art_width*.5f,at.y+(row_height-art_height)*.5f+top};
+    chest_draw(igGetWindowDrawList(),center,art,kind,tier,opened?.35f:0,opened?.35f:0,1,(float)igGetTime());
+  }
   igEndChild();igPopStyleVar(1);igPopStyleColor(2);igPopID();
 }
 
-// One tier's card in the store: the chest, price, what it holds and the odds, Buy and Buy 5.
-static void chest_store_card(const social_snapshot* d,int kind,int tier,float width){
+static void chest_locked_art(const social_snapshot* d,ImDrawList* draw,int first,ImVec2 center,float width){
+  for(int i=first;i<draw->VtxBuffer.Size;i++){
+    ImU32 color=draw->VtxBuffer.Data[i].col;
+    unsigned gray=((color&255)*3+(color>>8&255)*6+(color>>16&255))/10;
+    draw->VtxBuffer.Data[i].col=(color&0xff000000u)|(gray*0x010101u);
+  }
+  ImFont* face=igGetFont();
+  float font=igGetFontSize(),lock_size=font*1.25f;
+  ImFontBaked* baked=ImFont_GetFontBaked(face,lock_size,-1);
+  const ImFontGlyph* lock=ImFontBaked_FindGlyph(baked,0xe98f);
+  float label_y=center.y+2;
+  if(lock&&lock->Visible){
+    // Center the visible glyph, including its bearings.
+    float half_scale=.5f*lock_size/baked->Size;
+    ImVec2 pos={roundf(center.x-(lock->X0+lock->X1)*half_scale),roundf(center.y-(lock->Y0+lock->Y1)*half_scale)};
+    ImFont_RenderChar(face,draw,lock_size,pos,0xffeeeeee,0xe98f,NULL);
+    label_y=pos.y+lock->Y1*half_scale*2+2;
+  }
+  long left=(long)difftime(d->wallet.chest_day_end,time(NULL));if(left<0)left=0;
+  char clock[32],label[96];snprintf(clock,sizeof(clock),"%02ld:%02ld:%02ld",left/3600,left/60%60,left%60);
+  snprintf(label,sizeof(label),LocalizeLegacyText("Resets in %s"),clock);
+  ImVec2 size;igCalcTextSize(&size,label,NULL,false,-1);
+  float scale=size.x>width?width/size.x:1;
+  ImDrawList_AddText_FontPtr(draw,face,font*scale,(ImVec2){center.x-size.x*scale*.5f,label_y},0xff7878ff,label,NULL,0,NULL);
+}
+
+static bool chest_free_kind(int kind);
+static void chest_winners_button(void);
+// One tier's card in the store.
+static void chest_store_card(const social_snapshot* d,int kind,int tier,float width,bool reset_new){
   const social_chest_info* info=chest_info(d);const int* odds=chest_odds(info,kind,tier);chest_look L=chest_tier_look(tier);
   int cost=d->wallet.chest_cost[kind-1][tier-1],held=d->wallet.chests[kind-1][tier-1];
+  bool day_ended=chest_buy_day_ended(d);
+  int left=day_ended?-1:chest_buy_left(d,kind,tier);
+  bool locked=cost>0&&left==0;
+  int reset_cost=locked?d->wallet.chest_reset_cost[tier-1]:0;
+  int action_cost=locked?reset_cost:cost;
+  if(locked){L.body_dark=(ImVec4){.13f,.13f,.13f,1};L.metal=(ImVec4){.55f,.55f,.55f,1};L.light=(ImVec4){.72f,.72f,.72f,1};}
   igPushID_Int(kind*10+tier);
   igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){L.body_dark.x*.45f+.03f,L.body_dark.y*.45f+.03f,L.body_dark.z*.45f+.04f,1});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){L.metal.x,L.metal.y,L.metal.z,.55f});
   igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,10);
   ui_social_begin_child("##chest_tier",(ImVec2){width,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar);
-  ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);float art=fminf(120,room.x*.75f);
-  bool hovered=igIsMouseHoveringRect(at,(ImVec2){at.x+room.x,at.y+art*.85f},true);
-  igDummy((ImVec2){room.x,art*.85f});
-  chest_draw(igGetWindowDrawList(),(ImVec2){at.x+room.x*.5f,at.y+art*.45f},art,kind,tier,hovered?.12f:0,hovered?.35f:0,1,(float)igGetTime());
+  ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);float art=fminf(78,room.x*.6f);
+  float art_height=art*.85f,art_center=art*.45f;
+  if(locked){
+    float font=igGetFontSize();
+    art_center=fmaxf(art_center,font*.625f);
+    art_height=fmaxf(art_height,art_center+font*1.625f+2);
+  }
+  bool hovered=igIsMouseHoveringRect(at,(ImVec2){at.x+room.x,at.y+art_height},true);
+  igDummy((ImVec2){room.x,art_height});
+  ImVec2 center={at.x+room.x*.5f,at.y+art_center};
+  ImDrawList* art_draw=igGetWindowDrawList();int first=art_draw->VtxBuffer.Size;
+  chest_draw(art_draw,center,art,kind,tier,hovered&&!locked?.12f:0,hovered&&!locked?.35f:0,locked?.6f:1,(float)igGetTime());
+  if(locked)chest_locked_art(d,art_draw,first,center,room.x);
   if(held>0)toolbar_bubble((ImVec2){at.x+room.x-2,at.y+4},held);
   centered_heading(chest_tier_name(tier),L.light);
   // Reels, and how often each lands on an item.
   int hit=chest_hit(info,kind,tier);
   char line[96];snprintf(line,sizeof(line),info->rolls[tier-1]>1?LocalizeLegacyText("%d squares"):LocalizeLegacyText("%d square"),info->rolls[tier-1]);centered_heading(line,(ImVec4){.75f,.8f,.86f,1});
-  snprintf(line,sizeof(line),LocalizeLegacyText("%d%% hit chance"),(hit+5)/10);centered_heading(line,(ImVec4){.4f,.9f,.55f,1});
+  snprintf(line,sizeof(line),LocalizeLegacyText("%d%% hit chance"),(hit+5)/10);centered_heading(line,locked?L.light:(ImVec4){.4f,.9f,.55f,1});
+  // S10: how many openings until the guaranteed one (0 on older backends: no line).
+  int every=d->wallet.chest_guarantee_every[tier-1],want=d->wallet.chest_guarantee_rarity[kind-1];
+  if(every>0&&want>0){int n=every-d->wallet.chest_pity[kind-1][tier-1];if(n<1)n=1;
+    snprintf(line,sizeof(line),LocalizeText(want>=3?"TEXT_CHEST_GUARANTEE_LEGENDARY":"TEXT_CHEST_GUARANTEE_RARE"),n);centered_heading(line,locked?L.light:chest_rarity_color(want));}
   // The odds as one bar split by rarity, the numbers on hover.
   {ImVec2 lo;igGetCursorScreenPos(&lo);igGetContentRegionAvail(&room);float bw=room.x,bh=8,x=lo.x;ImDrawList* draw=igGetWindowDrawList();
     // Nothing first (grey), then the rarities, each its share of every spin.
     {float w=bw*(1000-hit)/1000.f;if(w>0){ImDrawList_AddRectFilled(draw,(ImVec2){x,lo.y},(ImVec2){x+w,lo.y+bh},0xff4a4540,4,ImDrawFlags_RoundCornersLeft);x+=w;}}
-    for(int r=0;r<4;r++){float w=bw*odds[r]*hit/1e6f;if(w<=0)continue;ImDrawList_AddRectFilled(draw,(ImVec2){x,lo.y},(ImVec2){x+w,lo.y+bh},igColorConvertFloat4ToU32(chest_rarity_color(r)),r==3?4:0,r==3?ImDrawFlags_RoundCornersRight:0);x+=w;}
+    for(int r=0;r<4;r++){float w=bw*odds[r]*hit/1e6f;if(w<=0)continue;ImDrawList_AddRectFilled(draw,(ImVec2){x,lo.y},(ImVec2){x+w,lo.y+bh},locked?0xff777777:igColorConvertFloat4ToU32(chest_rarity_color(r)),r==3?4:0,r==3?ImDrawFlags_RoundCornersRight:0);x+=w;}
     igDummy((ImVec2){bw,bh+2});
     if(igIsItemHovered(0)||hovered){chest_tooltip_begin();igTextUnformatted(LocalizeLegacyText("Each square lands on:"),NULL);igSpacing();
-      int ultra=chest_ultra(info,kind,tier),jackpot=chest_jackpot(info,kind,tier);float rest=1-jackpot/100000.f;
+      int ultra=chest_ultra(info,kind,tier),jackpot=chest_jackpot(info,kind,tier),mythic=chest_mythic(info,kind,tier);float rest=1-(jackpot+mythic)/100000.f;
       if(igBeginTable("##chest_odds",3,ImGuiTableFlags_SizingFixedFit,(ImVec2){0,0},0)){
         igTableSetupColumn("Rarity",ImGuiTableColumnFlags_WidthFixed,0,0);igTableSetupColumn("Chance",ImGuiTableColumnFlags_WidthFixed,0,0);igTableSetupColumn("What",ImGuiTableColumnFlags_WidthFixed,0,0);
         // Nothing, Ultra rare, then Legendary down to Common: each its share of every square.
-        // 5: the Scale chest's jackpot, an Ultra rare of its own above the tag slot.
-        static const int order[7]={-1,5,4,3,2,1,0};
-        for(int o=0;o<7;o++){int rarity=order[o];float pct;
+        // 5: the Scale chest's jackpot, an Ultra rare of its own above the tag slot. 6: the VIP chest's Mythic.
+        static const int order[8]={-1,6,5,4,3,2,1,0};
+        for(int o=0;o<8;o++){int rarity=order[o];float pct;
+          if(rarity==6){if(!mythic)continue;pct=hit/1000.f*mythic/100000.f*100;
+            igTableNextRow(0,0);igTableNextColumn();igTextColored(chest_rarity_color(CHEST_MYTHIC),"%s",chest_rarity_name(CHEST_MYTHIC));igTableNextColumn();igText("%.4f%%",pct);igTableNextColumn();igTextDisabled("%s",gift_item_name(CHEST_MYTHIC_ITEM));continue;}
           if(rarity==5){if(!jackpot)continue;pct=hit/1000.f*jackpot/100000.f*100;
             igTableNextRow(0,0);igTableNextColumn();igTextColored(chest_rarity_color(4),"%s",chest_rarity_name(4));igTableNextColumn();igText("%.4f%%",pct);igTableNextColumn();igTextDisabled("%d %s",info->jackpot_scales,LocalizeLegacyText("Scales"));continue;}
           if(rarity<0)pct=(1000-hit)/10.f;else if(rarity==4)pct=hit/1000.f*rest*ultra/10000.f*100;else pct=odds[rarity]/1000.f*hit/1000.f*rest*(10000-ultra)/10000.f*100;
@@ -532,31 +714,66 @@ static void chest_store_card(const social_snapshot* d,int kind,int tier,float wi
           igTableNextRow(0,0);igTableNextColumn();igTextColored(rarity<0?(ImVec4){.55f,.58f,.62f,1}:chest_rarity_color(rarity),"%s",rarity<0?LocalizeLegacyText("Nothing"):chest_rarity_name(rarity));
           igTableNextColumn();igText(pct<.1f?"%.3f%%":pct<1?"%.2f%%":"%.1f%%",pct);igTableNextColumn();
           if(rarity<0)continue;
-          if(rarity==4)igTextDisabled("%s",LocalizeLegacyText(kind==SOCIAL_CHEST_VIP?"Permanent VIP":"One more snake tag slot"));
-          else if(kind==SOCIAL_CHEST_VIP){static const char* const v[4]={"","VIP 7 days","VIP 30 days","Permanent VIP"};if(rarity)igTextDisabled("%s",LocalizeLegacyText(v[rarity]));else igTextDisabled("%d %s",info->vip_points,LocalizeLegacyText("Scales"));}
+          if(rarity==4)igTextDisabled("%s",kind==SOCIAL_CHEST_VIP?gift_item_name(chest_ultra_item(kind)):LocalizeLegacyText("One more snake tag slot"));
+          else if(kind==SOCIAL_CHEST_VIP){static const int v[4]={0,SOCIAL_ITEM_VIP7,SOCIAL_ITEM_VIP30,SOCIAL_ITEM_VIP_PASS+2};if(rarity)igTextDisabled("%s",gift_item_name(v[rarity]));else igTextDisabled("%d %s",info->vip_points,LocalizeLegacyText("Scales"));}
           else if(kind==SOCIAL_CHEST_COIN)igTextDisabled("%d - %d %s",info->coins[rarity][0],info->coins[rarity][1],LocalizeLegacyText("Scales"));
           else if(kind==SOCIAL_CHEST_PACK)igTextDisabled("%s",LocalizeLegacyText(rarity>=2?"A whole decoration pack":"One decoration"));
           else igTextDisabled("%s",LocalizeLegacyText(rarity==0?"The cheapest decorations":rarity==3?"The most expensive decorations":"Decorations"));}
         igEndTable();}
+      if(every>0&&want>0){igSpacing();char g[200];snprintf(g,sizeof(g),LocalizeText(want>=3?"TEXT_CHEST_GUARANTEE_TIP_LEGENDARY":"TEXT_CHEST_GUARANTEE_TIP_RARE"),every);igTextColored(chest_rarity_color(want),"%s",g);}
       chest_tooltip_end();}}
-  // Price and the buttons.
-  char price[48];if(cost>0)snprintf(price,sizeof(price),"%d",cost);else snprintf(price,sizeof(price),"%s",LocalizeLegacyText("Not available"));
-  {char glyph[5];emoji_utf8(0xe93b,glyph);char both[64];snprintf(both,sizeof(both),cost>0?"%s %s":"%s",cost>0?glyph:price,price);centered_heading(both,cost>0?(ImVec4){1,.82f,.4f,1}:(ImVec4){.6f,.6f,.65f,1});}
-  bool afford=cost>0&&d->self_points>=cost,afford5=cost>0&&d->self_points>=cost*5;
-  // Daily limit per tier (all kinds together): x5 only where five fit in a day.
-  int limit=d->wallet.chest_limit[tier-1],bought=d->wallet.chest_bought[tier-1],left=chest_buy_left(d,kind,tier);
+  // The price sits on Buy (S1); a locked tier shows the reset price, an unsold one says so.
+  if(locked&&action_cost>0){char glyph[5],price[48];emoji_utf8(0xe93b,glyph);{char dn[24];snprintf(price,sizeof(price),"%s %s",glyph,ui_dotted(action_cost,dn,sizeof(dn)));}centered_heading(price,(ImVec4){1,.82f,.4f,1});}
+  else if(cost<=0)centered_heading(LocalizeLegacyText("Not available"),(ImVec4){.6f,.6f,.65f,1});
+  // Daily limit per tier (all kinds together, older servers), or the kind's own.
+  int limit=d->wallet.chest_limit[tier-1],bought=d->wallet.chest_bought[tier-1];
   if(d->wallet.chest_kind_limit[kind-1][tier-1]>0){limit=d->wallet.chest_kind_limit[kind-1][tier-1];bought=d->wallet.chest_kind_bought[kind-1][tier-1];}
-  bool five_fits=limit==0||limit>=5;
+  if(day_ended)bought=0;
   if(cost>0){char today[96];if(limit>0)snprintf(today,sizeof(today),LocalizeLegacyText("Today: %d / %d bought"),bought,limit);else if(d->wallet.chest_day_end>0)snprintf(today,sizeof(today),"%s",LocalizeLegacyText("No daily limit"));else today[0]=0;
     if(today[0])centered_heading(today,left==0?(ImVec4){1,.5f,.45f,1}:(ImVec4){.55f,.6f,.66f,1});}
-  const char* buy=LocalizeText("TEXT_STORE_BUY");const char* five=LocalizeLegacyText("x5");
-  center_row(action_width(buy)+(five_fits?action_width(five)+igGetStyle()->ItemSpacing.x:0));
-  igBeginDisabled(!afford||!d->available||left==0);if(colored_action(buy,true))chest_buy(d,kind,tier,1);igEndDisabled();
-  if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){char wait[32];chest_day_left(d,wait,sizeof(wait));
-    if(cost>0&&left==0){char tip[192];snprintf(tip,sizeof(tip),LocalizeLegacyText("You can buy %d %s chests a day.\nMore in %s."),limit,chest_tier_name(tier),wait);chest_tip("%s",tip);}
-    else if(cost>0&&!afford)chest_tip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(cost-d->self_points));}
-  if(five_fits){igSameLine(0,-1);igBeginDisabled(!afford5||!d->available||(left>=0&&left<5));if(igButton(five,(ImVec2){0,0}))chest_buy(d,kind,tier,5);igEndDisabled();
-    if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip(LocalizeLegacyText("Buy 5 for %d"),cost*5);}
+  // S3: today's free draw replaces Buy on the Bronze decoration cards.
+  bool free_open=tier==1&&cost>0&&chest_free_kind(kind)&&d->wallet.chest_free&&d->wallet.chest_day_end>0&&!day_ended;
+  if(locked){
+    const char* reset=LocalizeLegacyText("Reset Limit");
+    float badge=reset_new?ui_settings_new_bubble_width()+4:0;
+    center_row(action_width(reset)+badge);
+    igBeginDisabled(reset_cost<=0||!d->available||d->self_points<reset_cost);
+    if(colored_action(reset,true)){chest_reset_open(kind,tier);ui_settings_mark_seen(CHEST_RESET_KEY);}
+    igEndDisabled();
+    if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
+      if(reset_cost<=0)chest_tip("%s",LocalizeText("TEXT_CHEST_RESET_UNAVAILABLE"));
+      else if(d->self_points<reset_cost)chest_tip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(reset_cost-d->self_points));
+      else chest_tip(LocalizeLegacyText("Reset this daily limit for %d Scales."),reset_cost);
+    }
+    if(reset_new){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x+4,lo.y,hi.y-lo.y,CHEST_RESET_KEY);}
+  }else if(free_open){
+    const char* open=LocalizeText("TEXT_CHEST_OPEN_FREE");center_row(action_width(open));
+    igBeginDisabled(!d->available||chest_fx.on);
+    if(colored_action(open,true)&&run((social_command){.action=SOCIAL_FREE_CHEST,.item_id=(social_id)kind}))chest_fx_begin(d,kind,1,1,false);
+    igEndDisabled();
+    if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip("%s",LocalizeText("TEXT_CHEST_OPEN_FREE_TIP"));
+  }else if(cost>0){
+    // S2: x5 and x10 are toggles for how many Buy takes. With fewer left today Buy takes what is left and the
+    // toggle stays on, so it is back to full once the limit resets.
+    static int chest_mult[SOCIAL_CHEST_KINDS][4];int* mult=&chest_mult[kind-1][tier-1];
+    bool show[2]={limit==0||limit>=5,limit==0||limit>=10},fits[2]={show[0]&&left!=0,show[1]&&left!=0};
+    if(*mult<1)*mult=1;
+    int count=left>0&&left<*mult?left:*mult;
+    if(show[0]||show[1]){const char* labels[2]={"x5","x10"};static const int n[2]={5,10};float w=0;
+      for(int k=0;k<2;k++)if(show[k])w+=action_width(labels[k])+(w>0?igGetStyle()->ItemSpacing.x:0);
+      center_row(w);bool first=true;
+      for(int k=0;k<2;k++){if(!show[k])continue;if(!first)igSameLine(0,-1);first=false;bool on=*mult==n[k];
+        if(on){igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.85f,.6f,.15f,1});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){.95f,.7f,.25f,1});}
+        igBeginDisabled(!fits[k]||!d->available);if(igButton(labels[k],(ImVec2){0,0}))*mult=on?1:n[k];igEndDisabled();
+        if(on)igPopStyleColor(2);
+        if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){bool few=left>=0&&left<n[k];chest_tip(LocalizeText(few?"TEXT_CHEST_TOGGLE_LEFT":"TEXT_CHEST_TOGGLE_TIP"),few?(left>0?left:0):n[k]);}}}
+    int total=cost*count;bool afford=d->self_points>=total;
+    char glyph[5],buy[96];emoji_utf8(0xe93b,glyph);
+    if(count>1)snprintf(buy,sizeof(buy),"%s %d - %s %d###chest_buy",LocalizeText("TEXT_STORE_BUY"),count,glyph,total);else snprintf(buy,sizeof(buy),"%s - %s %d###chest_buy",LocalizeText("TEXT_STORE_BUY"),glyph,total);
+    center_row(action_width(buy));
+    igBeginDisabled(!afford||!d->available||left==0);if(colored_action(buy,true))chest_buy(d,kind,tier,count);igEndDisabled();
+    if(!afford&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))chest_tip(LocalizeText("TEXT_REWARD_NEEDS"),(int)ceil(total-d->self_points));
+  }
   if(held>0){char open[64];snprintf(open,sizeof(open),LocalizeLegacyText("Open (%d)"),held);center_row(action_width(open));
     igBeginDisabled(!d->available);if(ui_social_theme_button(open,(ImVec2){0,0}))chest_open_request(d,kind,tier,held);igEndDisabled();}
   igEndChild();igPopStyleVar(1);igPopStyleColor(2);igPopID();
@@ -587,7 +804,9 @@ static void chest_statement_footer(void){
   ImVec2 room;igGetContentRegionAvail(&room);if(room.y>h)igDummy((ImVec2){0,room.y-h});
   igSeparator();
   ImVec2 size;igCalcTextSize(&size,label,NULL,true,-1);center_row(size.x);
-  igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){.55f,.6f,.66f,1});ImVec2 at;igGetCursorScreenPos(&at);
+  // A slow pulse so it gets noticed (T6, 2026-12-05).
+  float pulse=.5f+.5f*sinf((float)igGetTime()*2.4f),b=.55f+.25f*pulse;
+  igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){b,b+.05f,b+.11f,1});ImVec2 at;igGetCursorScreenPos(&at);
   if(igInvisibleButton("##chest_statement",(ImVec2){size.x,igGetFrameHeight()},0))chest_notice_open();bool hovered=igIsItemHovered(0);
   ImDrawList* draw=igGetWindowDrawList();float y=at.y+(igGetFrameHeight()-size.y)*.5f;
   ImDrawList_AddText_Vec2(draw,(ImVec2){at.x,y},igGetColorU32_Col(ImGuiCol_Text,hovered?1.3f:1),label,NULL);
@@ -600,6 +819,7 @@ static bool chest_free_kind(int kind){return kind==SOCIAL_CHEST_AVATAR||kind==SO
 static void chest_free_banner(const social_snapshot* d,int kind){
   if(!d->wallet.chest_day_end||!chest_free_kind(kind)||d->wallet.chest_cost[kind-1][0]<=0)return;
   bool free=d->wallet.chest_free;chest_look L=chest_tier_look(1);
+  if(free)return; // S3: the Bronze card has Open for Free while it is available
   igPushID_Str("chest_free");igPushStyleColor_Vec4(ImGuiCol_ChildBg,(ImVec4){.12f,.09f,.05f,1});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){L.metal.x,L.metal.y,L.metal.z,free?.8f:.35f});igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,10);
   ui_social_begin_child("##chest_free_banner",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar);
   ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){64,48});
@@ -616,16 +836,125 @@ static void chest_free_banner(const social_snapshot* d,int kind){
   igEndDisabled();
   igEndChild();igPopStyleVar(1);igPopStyleColor(2);igPopID();
 }
-// A chest kind's page: the four tiers side by side (two by two when narrow).
-static void chest_store_page(const social_snapshot* d,int kind){
-  char head[96];snprintf(head,sizeof(head),"%s",chest_kind_name(kind));igTextColored((ImVec4){1,.88f,.5f,1},"%s",head);
+// One kind's section on the Chests page: the four tiers side by side (two by two when narrow), centred.
+static void chest_store_section(const social_snapshot* d,int kind,unsigned icon,bool scroll_here){
   static const char* const hints[SOCIAL_CHEST_KINDS]={"VIP time, from 7 days up to permanent VIP.","Scales, a jackpot of up to 300.","Avatar decorations from the store.","Card decorations from the store.","Profile decorations from the store.","Decorations of every kind, with a small chance of a whole pack."};
-  igTextDisabled("%s",LocalizeLegacyText(hints[kind-1]));
+  if(scroll_here)igSetScrollHereY(0);
+  char glyph[5];emoji_utf8(icon,glyph);igTextColored((ImVec4){1,.88f,.5f,1},"%s  %s",glyph,chest_kind_name(kind));
+  igSameLine(0,10);igTextDisabled("%s",LocalizeLegacyText(hints[kind-1]));
+  if(!d->wallet.chest_cost[kind-1][0])igTextDisabled("%s",LocalizeLegacyText("Chests are not on sale on this server yet. Try them in the Chest Lab."));
+  int reset_tier=ui_settings_seen(CHEST_RESET_KEY)?0:chest_reset_tier(d,kind);
+  ImVec2 room;igGetContentRegionAvail(&room);float gap=8,min_width=140,max_width=190;
+  if(reset_tier)min_width=fmaxf(min_width,action_width(LocalizeLegacyText("Reset Limit"))+ui_settings_new_bubble_width()+4+2*ui_social_window_padding(igGetStyle()->WindowPadding).x);
+  int columns=room.x>=4*min_width+3*gap?4:room.x>=2*min_width+gap?2:1;float w=fminf(fmaxf(min_width,max_width),floorf((room.x-gap*(columns-1))/columns));
+  float row=columns*w+(columns-1)*gap;
+  for(int tier=1;tier<=4;tier++){if((tier-1)%columns)igSameLine(0,gap);else igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-row)*.5f));chest_store_card(d,kind,tier,w,tier==reset_tier);}
+}
+// The Chests page: every kind on one page, split into sections. scroll_kind jumps to one (links from chat cards).
+static void chest_store_page(const social_snapshot* d,bool lab,const unsigned* icons,int* scroll_kind){
+  igTextColored((ImVec4){1,.88f,.5f,1},"%s",LocalizeLegacyText("Chests"));chest_winners_button();
   igPushTextWrapPos(0);igTextDisabled("%s",LocalizeLegacyText("Opening one spins a row of items: whatever stops in the squares in the middle is yours, or nothing. Better tiers have more squares (up to 3), hit more often and land on better items. Hover a chest for its odds."));igPopTextWrapPos();
-  igSpacing();chest_free_banner(d,kind);igSpacing();
-  ImVec2 room;igGetContentRegionAvail(&room);float gap=10;int columns=room.x>=4*170+3*gap?4:2;float w=floorf((room.x-gap*(columns-1))/columns);
-  for(int tier=1;tier<=4;tier++){if((tier-1)%columns)igSameLine(0,gap);chest_store_card(d,kind,tier,w);}
-  chest_statement_footer();
+  // The free draw is shared by the decoration kinds, so one banner for the page.
+  for(int k=1;k<=SOCIAL_CHEST_KINDS;k++)if(chest_free_kind(k)&&d->wallet.chest_cost[k-1][0]>0){igSpacing();chest_free_banner(d,k);break;}
+  bool first=true;
+  for(int k=1;k<=SOCIAL_CHEST_KINDS;k++){if(!d->wallet.chest_cost[k-1][0]&&!lab)continue;
+    igSpacing();if(!first)igSeparator();first=false;igSpacing();
+    chest_store_section(d,k,icons[k-1],*scroll_kind==k);if(*scroll_kind==k)*scroll_kind=0;}
+  igSpacing();chest_statement_footer();
+}
+
+// Recent Winners (S7): the last Legendary and Ultra rare chest squares of everyone, Anonymous by privacy.
+#define CHEST_WINNERS_KEY "STORE_CHEST_WINNERS"
+static bool chest_winners_request;
+static void chest_ago(time_t at,char* out,size_t size){
+  long s=(long)(time(NULL)-at);if(s<60)s=60;
+  if(s<3600)snprintf(out,size,LocalizeText("TEXT_AGO_MINUTES"),(int)(s/60));
+  else if(s<7200)snprintf(out,size,"%s",LocalizeText("TEXT_AGO_HOUR"));
+  else if(s<86400)snprintf(out,size,LocalizeText("TEXT_AGO_HOURS"),(int)(s/3600));
+  else snprintf(out,size,LocalizeText("TEXT_AGO_DAYS"),(int)(s/86400));
+}
+static void chest_winners_popup(const social_snapshot* d){
+  if(chest_winners_request){igOpenPopup_Str("##chest_winners",0);chest_winners_request=false;}
+  igSetNextWindowSize((ImVec2){560,0},ImGuiCond_Appearing);
+  if(!igBeginPopupModal("##chest_winners",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar))return;
+  centered_heading(LocalizeText("TEXT_CHEST_WINNERS"),(ImVec4){1,.88f,.5f,1});
+  centered_heading(LocalizeText("TEXT_CHEST_WINNERS_HINT"),(ImVec4){.7f,.75f,.82f,1});igSpacing();
+  const social_chest_winner* w=d->wallet.chest_winners;int n=d->wallet.chest_winner_count;
+  if(!n)centered_heading(LocalizeText("TEXT_CHEST_WINNERS_EMPTY"),(ImVec4){.55f,.6f,.66f,1});
+  else{float row=40;ImVec2 room;igGetContentRegionAvail(&room);
+    ui_social_begin_child("##chest_winners_list",(ImVec2){fmaxf(room.x,520),(n<8?n:8)*(row+igGetStyle()->ItemSpacing.y)+16},ImGuiChildFlags_Borders,0);
+    for(int i=0;i<n;i++){igPushID_Int(i);ImVec2 at;igGetCursorScreenPos(&at);
+      social_chest_reward x={.kind=w[i].item,.amount=w[i].amount>0?w[i].amount:1,.rarity=w[i].rarity};
+      if(x.rarity>=3)rfx_glow(igGetWindowDrawList(),(ImVec2){at.x+row*.5f,at.y+row*.5f},row*.7f,chest_rarity_color(x.rarity),.3f);
+      chest_reward_icon(d,igGetWindowDrawList(),at,row,&x,1);
+      igDummy((ImVec2){row,row});igSameLine(0,10);igBeginGroup();
+      char name[192],title[96],ago[48];chest_reward_name(d,&x,name,sizeof(name));chest_title(w[i].kind,w[i].tier,title,sizeof(title));chest_ago(w[i].at,ago,sizeof(ago));
+      igTextColored(chest_rarity_color(x.rarity),"%s  %s",chest_rarity_name(x.rarity),name);
+      if(w[i].name[0])igTextUnformatted(w[i].name,NULL);else igTextDisabled("%s",LocalizeText("TEXT_CHEST_WINNER_ANONYMOUS"));
+      igSameLine(0,-1);igTextDisabled("\xc2\xb7 %s \xc2\xb7 %s",title,ago);
+      igEndGroup();igPopID();}
+    igEndChild();}
+  igSpacing();igPushTextWrapPos(igGetCursorPosX()+520);igTextDisabled("%s",LocalizeText("TEXT_CHEST_WINNERS_PRIVACY"));igPopTextWrapPos();igSpacing();
+  const char* close=LocalizeText("TEXT_CLOSE_7D9EB7AC");center_row(action_width(close));
+  if(igButton(close,(ImVec2){0,0})||igIsKeyPressed_Bool(ImGuiKey_Escape,false))igCloseCurrentPopup();
+  igEndPopup();
+}
+// The button on every chest page; its own New bubble until clicked.
+static void chest_winners_button(void){
+  const char* label=LocalizeText("TEXT_CHEST_WINNERS");bool fresh=!ui_settings_seen(CHEST_WINNERS_KEY);
+  float w=action_width(label)+(fresh?ui_settings_new_bubble_width()+4:0);
+  igSameLine(0,-1);ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,room.x-w));
+  if(igButton(label,(ImVec2){0,0})){chest_winners_request=true;ui_settings_mark_seen(CHEST_WINNERS_KEY);}
+  if(igIsItemHovered(0))chest_tip("%s",LocalizeText("TEXT_CHEST_WINNERS_HINT"));
+  if(fresh){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x+4,lo.y,hi.y-lo.y,CHEST_WINNERS_KEY);}
+}
+
+// A Choice crate (S11): its options side by side, no roll; the one picked is what it gives.
+static int chest_choice_picked[4]={-1,-1,-1,-1};
+static bool chest_choice_chest(int code,int* kind,int* tier){if(code<=30010||code>=30000+SOCIAL_CHEST_KINDS*10+5)return false;*kind=(code-30000)/10;*tier=(code-30000)%10;return *kind>=1&&*tier>=1&&*tier<=4;}
+static void chest_choice_name(const social_snapshot* d,const social_chest_reward* x,char* out,size_t size){
+  int k,t;if(chest_choice_chest(x->kind,&k,&t)){chest_title(k,t,out,size);return;}
+  if(x->kind>=SOCIAL_ITEM_VIP7&&x->kind<=SOCIAL_ITEM_VIP_PERMANENT){snprintf(out,size,"%s",gift_item_name(x->kind));return;}
+  chest_reward_name(d,x,out,size);
+}
+static void chest_choice_body(const social_snapshot* d,int tier){
+  if(tier<1||tier>4)return;
+  int held=d->wallet.choice_crates[tier-1],n=d->wallet.choice_option_count[tier-1];const social_chest_reward* o=d->wallet.choice_options[tier-1];
+  int* picked=&chest_choice_picked[tier-1];if(*picked>=n)*picked=-1;
+  ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);float art=fminf(150,room.x*.6f);igDummy((ImVec2){room.x,art*.75f});
+  chest_draw(igGetWindowDrawList(),(ImVec2){at.x+room.x*.5f,at.y+art*.4f},art,SOCIAL_CHEST_CHOICE,tier,0,.2f+.1f*sinf((float)igGetTime()*2.5f),1,(float)igGetTime());
+  char text[96];snprintf(text,sizeof(text),LocalizeText("TEXT_GIFT_IN_INVENTORY"),held);centered_heading(text,(ImVec4){1,.82f,.48f,1});
+  igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_CHOICE_CRATE_HINT"));igPopTextWrapPos();igSpacing();
+  if(!n){igTextDisabled("%s",LocalizeText("TEXT_CHOICE_CRATE_EMPTY"));return;}
+  igGetContentRegionAvail(&room);float gap=8,side=fminf(72,fmaxf(48,(room.x-3*gap)/4));int columns=(int)((room.x+gap)/(side+gap));if(columns<1)columns=1;
+  float grid=columns*side+(columns-1)*gap;
+  for(int i=0;i<n;i++){igPushID_Int(i);if(i%columns)igSameLine(0,gap);else igSetCursorPosX(igGetCursorPosX()+(room.x-grid)*.5f);
+    igGetCursorScreenPos(&at);bool hit=igInvisibleButton("##choice_option",(ImVec2){side,side},0),hov=igIsItemHovered(0);ImDrawList* draw=igGetWindowDrawList();
+    const social_chest_reward* x=&o[i];int k,t;
+    if(chest_choice_chest(x->kind,&k,&t)){ImVec4 rc=chest_rarity_color(x->rarity);
+      ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+side,at.y+side},rfx_u32((ImVec4){rc.x*.3f,rc.y*.3f,rc.z*.3f,1},1),6,0);ImDrawList_AddRect(draw,at,(ImVec2){at.x+side,at.y+side},rfx_u32(rc,1),6,0,1.2f);
+      chest_draw(draw,(ImVec2){at.x+side*.5f,at.y+side*.55f},side*.68f,k,t,hov?.12f:0,hov?.3f:0,1,(float)igGetTime());}
+    else chest_reward_icon(d,draw,at,side,x,1);
+    if(*picked==i){rfx_glow(draw,(ImVec2){at.x+side*.5f,at.y+side*.5f},side*.8f,(ImVec4){1,.85f,.35f,1},.35f);ImDrawList_AddRect(draw,(ImVec2){at.x-2,at.y-2},(ImVec2){at.x+side+2,at.y+side+2},0xff40d8ff,8,0,3);}
+    else if(hov)ImDrawList_AddRect(draw,at,(ImVec2){at.x+side,at.y+side},0x90ffffff,6,0,1.5f);
+    if(hov){char name[192];chest_choice_name(d,x,name,sizeof(name));chest_tip("%s",name);igSetMouseCursor(ImGuiMouseCursor_Hand);}
+    if(hit)*picked=*picked==i?-1:i;
+    igPopID();}
+  igSpacing();
+  if(*picked>=0){char name[192];chest_choice_name(d,&o[*picked],name,sizeof(name));centered_heading(name,chest_rarity_color(o[*picked].rarity));}
+  else centered_heading(LocalizeText("TEXT_CHOICE_CRATE_PICK"),(ImVec4){.6f,.65f,.72f,1});
+  // Several crates take the same pick at once, like Open N on other chests (backend caps it at 50).
+  static int amount=1;int most=held>50?50:held;if(amount>most)amount=most;if(amount<1)amount=1;
+  if(most>1){igGetContentRegionAvail(&room);igSetNextItemWidth(room.x);igSliderInt("##choice_amount",&amount,1,most,LocalizeLegacyText("Open %d"),0);}
+  const char* select=LocalizeText("TEXT_CHOICE_CRATE_SELECT");center_row(action_width(select));
+  igBeginDisabled(*picked<0||!d->available||held<1);
+  if(colored_action(select,true)){const social_chest_reward* x=&o[*picked];
+    if(run((social_command){.action=SOCIAL_CHOOSE_CHEST,.item_id=(social_id)tier,.value=x->kind,.team_id=(social_id)x->amount,.duration_seconds=amount})){
+      char name[192],many[208],line[256];chest_choice_name(d,x,name,sizeof(name));
+      if(amount>1)snprintf(many,sizeof(many),"%dx %s",amount,name);else snprintf(many,sizeof(many),"%s",name);
+      snprintf(line,sizeof(line),LocalizeText("TEXT_CHOICE_CRATE_PICKED"),many);show_toast(line,false);
+      ui_settings_mark_seen("CHOICE_CRATES");*picked=-1;}}
+  igEndDisabled();
 }
 
 // The Chest Lab (developers and debug builds): opens any chest, any number, rolled locally with the real tables

@@ -1,6 +1,7 @@
 #include "clip_repository.h"
 #include "clip_delete_confirm.h"
 #include "tour.h"
+#include "dotted_number.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +19,9 @@
 #include "../localization.h"
 #include "../rendering/texture.h"
 #include "../social/social_https.h"
+#ifdef __ANDROID__
+#include "android_port.h"
+#endif
 #include "../social/social_service.h"
 #include "../user.h"
 #include "social_ui.h"
@@ -66,7 +70,7 @@ typedef struct clip_item {
   struct { int kind; float at; } moments[64];
   int moment_count;
   // The snakes killed in it, each once (account: a Vlither-Social player's, whose profile opens on a click).
-  struct { char name[40], handle[40]; unsigned account,reserved; } victims[16];
+  struct { char name[68], handle[40], reserved_name[40]; unsigned account, reserved; } victims[64];
   int victim_count;
 } clip_item;
 typedef struct clip_comment {
@@ -145,7 +149,7 @@ static void parse_clip(struct mg_str j, clip_item* c) {
   c->mine = json_flag(j, "$.mine"), c->staff = json_flag(j, "$.staff");
   c->comments_off = json_flag(j, "$.commentsOff"), c->staff_locked = json_flag(j, "$.staffLocked");
   c->owner_vip = json_flag(j, "$.ownerVip");
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < (int)(sizeof(c->victims) / sizeof(c->victims[0])); i++) {
     char path[48];
     snprintf(path, sizeof(path), "$.victims[%d].name", i);
     json_text(j, path, c->victims[i].name, sizeof(c->victims[i].name));
@@ -154,8 +158,10 @@ static void parse_clip(struct mg_str j, clip_item* c) {
     json_text(j, path, c->victims[i].handle, sizeof(c->victims[i].handle));
     snprintf(path, sizeof(path), "$.victims[%d].account", i);
     c->victims[i].account = (unsigned)json_number(j, path);
-    snprintf(path,sizeof(path),"$.victims[%d].reserved",i);
-    c->victims[i].reserved=(unsigned)json_number(j,path);
+    snprintf(path, sizeof(path), "$.victims[%d].reserved", i);
+    c->victims[i].reserved = (unsigned)json_number(j, path);
+    snprintf(path, sizeof(path), "$.victims[%d].reservedName", i);
+    json_text(j, path, c->victims[i].reserved_name, sizeof(c->victims[i].reserved_name));
     c->victim_count++;
   }
   for (int i = 0; i < 64; i++) {
@@ -196,17 +202,7 @@ static void clip_time(float seconds, char* out, size_t size) {
   snprintf(out, size, "%d:%02d", s / 60, s % 60);
 }
 // 1.234.567, as clan scores are written.
-static void dotted(long long value, char* out, size_t size) {
-  char digits[32];
-  snprintf(digits, sizeof(digits), "%lld", value < 0 ? -value : value);
-  size_t n = strlen(digits), o = 0;
-  if (value < 0 && o + 1 < size) out[o++] = '-';
-  for (size_t i = 0; i < n && o + 1 < size; i++) {
-    if (i && (n - i) % 3 == 0 && o + 1 < size) out[o++] = '.';
-    out[o++] = digits[i];
-  }
-  out[o] = 0;
-}
+static void dotted(long long value, char* out, size_t size) { ui_dotted(value, out, size); }
 static void size_words(long long bytes, char* out, size_t size) {
   if (bytes >= 1ll << 30) snprintf(out, size, "%.1f GB", bytes / (double)(1ll << 30));
   else snprintf(out, size, "%lld MB", (bytes + (1 << 19)) >> 20);
@@ -902,9 +898,13 @@ static void poll_window(tenv* env) {
     struct stat info;
     if (!stat(path, &info) && info.st_size > 0) {
       _utime(path, NULL);  // watched now: kept longest
+#ifdef __ANDROID__
+      view.video = 2;
+#else
       view.viewer = clip_viewer_open(path);
       view.video = view.viewer ? 2 : -1;
       if (view.viewer) clip_viewer_volume(view.viewer, view.volume);
+#endif
     } else {
       CreateDirectoryA("app/res/user", NULL);
       CreateDirectoryA(CLIP_CACHE, NULL);
@@ -912,6 +912,7 @@ static void poll_window(tenv* env) {
       snprintf(url, sizeof(url), "%s/v1/clip-file?key=%s&kind=video", origin(), view.key);
       clip_fetch_cancel();
       if (clip_fetch_start(url, ui_social_token(), path)) view.video = 1;
+      else if (clip_fetch_done() < 0) view.video = -1;
     }
   }
   if (view.video == 1) {
@@ -968,7 +969,8 @@ static bool overlay_icon(const char* id, const char* icon, ImVec2 at, float side
 // the time, a bar to seek with (the Kill Cam's kills and death marked on it), the volume and full screen; the clip's
 // settings behind a cogwheel in its top right corner (its owner and the admins).
 static bool* full_screen_raised;  // set again when full screen is left, so it comes to the front next time
-static void draw_video(ImVec2 low, ImVec2 high, bool fullscreen) {
+static void draw_video(tenv* env, ImVec2 low, ImVec2 high, bool fullscreen) {
+  (void)env;
   ImDrawList* draw = igGetWindowDrawList();
   float box_w = high.x - low.x, box_h = high.y - low.y;
   float aspect = view.clip.width > 0 && view.clip.height > 0 ? (float)view.clip.width / view.clip.height : 16.f / 9;
@@ -976,8 +978,16 @@ static void draw_video(ImVec2 low, ImVec2 high, bool fullscreen) {
   ImVec2 a = {low.x + (box_w - w) * .5f, low.y + (box_h - h) * .5f}, b = {a.x + w, a.y + h};
   ImDrawList_AddRectFilled(draw, low, high, 0xff000000, fullscreen ? 0 : 8, 0);
   bool ready = view.viewer && view.viewer_set;
+#ifdef __ANDROID__
+  bool native_ready = view.video == 2;
+  draw_thumb(env, draw, view.key, a, b);
+#endif
   if (ready) ImDrawList_AddImage(draw, (ImTextureRef){NULL, (ImTextureID)view.viewer_set}, a, b, (ImVec2){0, 0}, (ImVec2){1, 1}, 0xffffffff);
-  else {
+  else
+#ifdef __ANDROID__
+  if (!native_ready)
+#endif
+  {
     char line[96];
     if (view.video == -2) snprintf(line, sizeof(line), "%s", LocalizeText("TEXT_CLIP_LIMIT_REACHED"));
     else if (view.video == -1) snprintf(line, sizeof(line), "%s", LocalizeText(view.viewer ? "TEXT_CLIP_PLAYER_FAILED" : "TEXT_CLIP_LOAD_FAILED"));
@@ -997,14 +1007,27 @@ static void draw_video(ImVec2 low, ImVec2 high, bool fullscreen) {
   bool playing = ready && clip_viewer_playing(view.viewer);
   bool controls = !playing || view.scrubbing || igGetTime() < view.controls_until || igIsPopupOpen_Str("##clip_settings", 0);
   if (clicked && ready) clip_viewer_play(view.viewer, !playing);
+#ifdef __ANDROID__
+  if (clicked && native_ready) {
+    char path[96];
+    cache_path(view.key, path, sizeof(path));
+    android_port_play_clip(path, LocalizeText("TEXT_CLOSE_7D9EB7AC"));
+  }
+#endif
+#ifndef __ANDROID__
   if (igIsItemHovered(0) && igIsMouseDoubleClicked_Nil(0)) view.fullscreen = !view.fullscreen;
+#endif
   // Space plays and pauses, F full screen, Escape leaves it; while no text field has the keyboard.
   if (ready && !io->WantTextInput && igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
     if (igIsKeyPressed_Bool(ImGuiKey_Space, false)) clip_viewer_play(view.viewer, !playing);
     if (igIsKeyPressed_Bool(ImGuiKey_F, false)) view.fullscreen = !view.fullscreen;
   }
   if (view.fullscreen && igIsKeyPressed_Bool(ImGuiKey_Escape, false)) view.fullscreen = false;
-  if (!playing && ready && !view.scrubbing) {
+  if (!playing && (ready
+#ifdef __ANDROID__
+      || native_ready
+#endif
+      ) && !view.scrubbing) {
     float r = fminf(box_w, box_h) * .09f;
     ImVec2 c = {(low.x + high.x) * .5f, (low.y + high.y) * .5f};
     ImDrawList_AddCircleFilled(draw, c, r, 0x90000000, 32);
@@ -1016,6 +1039,11 @@ static void draw_video(ImVec2 low, ImVec2 high, bool fullscreen) {
     if (overlay_icon("##clip_cog", ICON_COG, (ImVec2){high.x - side - 10, low.y + 10}, side)) view.ask_settings = true;
     if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_CLIP_SETTINGS"));
   }
+#ifdef __ANDROID__
+  igSetCursorScreenPos((ImVec2){low.x, high.y});
+  igDummy((ImVec2){0, 0});
+  return;
+#else
   if (!controls) { igSetCursorScreenPos((ImVec2){low.x, high.y}); igDummy((ImVec2){0, 0}); return; }
   // The bar along the bottom: a shade under it so the white shows on any picture.
   float bar_h = side + 22;
@@ -1089,6 +1117,7 @@ static void draw_video(ImVec2 low, ImVec2 high, bool fullscreen) {
   }
   igSetCursorScreenPos((ImVec2){low.x, high.y});
   igDummy((ImVec2){0, 0});
+#endif
 }
 
 // The settings, from the cogwheel: title, who sees it, comments (its owner); comments locked (an admin). Who sees it
@@ -1570,7 +1599,6 @@ static void draw_details(tenv* env, bool signed_in) {
     igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (avail.x - total) * .5f));
     for (int i = 0; i < count; i++) { if (i) igSameLine(0, 6); chip(texts[i], fills[i], inks[i]); }
   }
-  // Who was killed in it, centred: a Vlither-Social player's name in blue opens their profile.
   if (c->victim_count) {
     igSpacing();
     const char* label = LocalizeText("TEXT_CLIP_VICTIMS");
@@ -1578,16 +1606,31 @@ static void draw_details(tenv* env, bool signed_in) {
     igCalcTextSize(&ts, label, NULL, false, -1);
     float total = ts.x;
     for (int i = 0; i < c->victim_count; i++) { igCalcTextSize(&ts, c->victims[i].name, NULL, false, -1); total += ts.x + 10; }
-    ImVec2 avail;
+    ImVec2 avail, at;
     igGetContentRegionAvail(&avail);
+    igGetCursorScreenPos(&at);
+    float right = at.x + avail.x;
     igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (avail.x - total) * .5f));
     igTextDisabled("%s", label);
     for (int i = 0; i < c->victim_count; i++) {
-      igSameLine(0,i?0:8);if(i){igTextUnformatted(",",NULL);igSameLine(0,5);}igPushID_Int(i);
-      igTextColored((ImVec4){.4f,.7f,1,1},"%s",c->victims[i].name);
-      if(igIsItemHovered(0)){igSetMouseCursor(ImGuiMouseCursor_Hand);if(c->victims[i].handle[0])igSetTooltip("@%s",c->victims[i].handle);}
-      if(igIsItemClicked(ImGuiMouseButton_Left))ui_social_open_board_player(c->victims[i].account,c->victims[i].reserved,c->victims[i].name);
-      igPopID();
+      const char* name = c->victims[i].name;
+      unsigned account = c->victims[i].account, reserved = c->victims[i].reserved;
+      if (i) { igSameLine(0, 0); igTextUnformatted(",", NULL); }
+      igGetItemRectMax(&at);
+      igCalcTextSize(&ts, name, NULL, false, -1);
+      float gap = i ? 5 : 8;
+      if (at.x + gap + ts.x <= right) igSameLine(0, gap);
+      if (account || reserved) {
+        igPushID_Int(i);
+        if (igTextLink(name)) {
+          const char* reserved_name = c->victims[i].reserved_name;
+          ui_social_open_board_player(account, reserved, reserved_name[0] ? reserved_name : name);
+        }
+        if (c->victims[i].handle[0] && igIsItemHovered(0)) igSetTooltip("@%s", c->victims[i].handle);
+        igPopID();
+      } else {
+        igTextUnformatted(name, NULL);
+      }
     }
   }
   igSpacing();
@@ -1691,6 +1734,10 @@ static void preview_stop(tenv* env) {
   if (preview.fetching) { clip_fetch_cancel(); preview.fetching = false; }
 }
 static void preview_frame(tenv* env) {
+#ifdef __ANDROID__
+  (void)env;
+  return;
+#endif
   // Hover reports cannot release GPU resources; do it here before waiting on the new target.
   if (preview.target_changed) { preview_stop(env); preview.target_changed = false; }
   // Not hovered since the frame before (reports from windows drawn after this one land a frame late): gone.
@@ -1822,7 +1869,7 @@ static void clip_window_themed(tenv* env) {
     igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){0, 0}));
     igPushStyleVar_Float(ImGuiStyleVar_WindowRounding, 0);
     if (igBegin("##clip_fullscreen", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove)) {
-      draw_video(viewport->Pos, (ImVec2){viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y}, true);
+      draw_video(env, viewport->Pos, (ImVec2){viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y}, true);
       settings_popup();
     }
     igEnd();
@@ -1849,7 +1896,7 @@ static void clip_window_themed(tenv* env) {
       igGetCursorScreenPos(&at);
       float aspect = view.clip.width > 0 && view.clip.height > 0 ? (float)view.clip.width / view.clip.height : 16.f / 9;
       float h = fminf(room.x / aspect, fmaxf(180, room.y * .56f));
-      draw_video(at, (ImVec2){at.x + room.x, at.y + h}, false);
+      draw_video(env, at, (ImVec2){at.x + room.x, at.y + h}, false);
       igSpacing();
       if (ui_social_begin_child("##clip_below", (ImVec2){0, 0}, 0, 0)){ui_social_clip_context(true);draw_details(env,signed_in);ui_social_clip_context(false);}
       igEndChild();

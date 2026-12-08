@@ -1,3 +1,4 @@
+#include "../game/touch_controls.h"
 #include "../native_dialog.h"
 #include "../external/mongoose.h"
 #include "../localization.h"
@@ -101,7 +102,7 @@ static void write_saved_skins(void) {
 }
 
 static bool choose_skin_text_file(char* path, size_t size, bool save) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
   OPENFILENAMEW dialog = {0};
   wchar_t selected[1024]={0},filter[512]={0},skin_type[180],all_type[180];
   LocalizeNativeText("TEXT_SKIN_FILE_TYPE",skin_type,180);LocalizeNativeText("TEXT_ALL_FILE_TYPE",all_type,180);
@@ -117,25 +118,30 @@ static bool choose_skin_text_file(char* path, size_t size, bool save) {
   dialog.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
   bool ok=save?native_save_file(&dialog)!=0:native_open_file(&dialog)!=0;
   if(!ok)return false;
+#ifdef __ANDROID__
+  return WideCharToMultiByte(CP_UTF8,0,selected,-1,path,(int)size,NULL,NULL)>0;
+#else
   /* Keep existing narrow file-I/O paths in the same Windows code page. */
   BOOL substituted=false;int copied=GetACP()==CP_UTF8?WideCharToMultiByte(CP_UTF8,0,selected,-1,path,(int)size,NULL,NULL):WideCharToMultiByte(CP_ACP,WC_NO_BEST_FIT_CHARS,selected,-1,path,(int)size,NULL,&substituted);
   return copied>0&&!substituted;
+#endif
 #else
   (void)path; (void)size; (void)save;
   return false;
 #endif
 }
 
-static void export_saved_skins(const char* path) {
+static bool export_saved_skins(const char* path) {
   FILE* f = fopen(path, "w");
-  if (f == NULL) return;
+  if (f == NULL) return false;
   fprintf(f, "# Vlither Extended saved skins\n");
   for (int i = 0; i < saved_skin_count; i++)
     fprintf(f, "%s\t%s\t%d\t%u\t%u\t%lld\n", saved_skins[i].name,
             saved_skins[i].skin_code, saved_skins[i].custom_skin,
             saved_skins[i].default_skin, saved_skins[i].accessory,
             (long long)saved_skins[i].created_at);
-  fclose(f);
+  bool ok = !ferror(f);
+  return fclose(f) == 0 && ok;
 }
 
 static int import_saved_skins(const char* path) {
@@ -149,16 +155,16 @@ static int import_saved_skins(const char* path) {
     unsigned int skin = 0, accessory = 0;
     long long created = 0;
     int custom = 0;
-    if (line[0] == '#' ||
-        // The file's own layout, not a text: looked up as one, a translation could not carry it (its
-        // "%31[^\t]" is no printf placeholder, so the language loader threw it out) and no saved skin
-        // could be read in that language.
-        sscanf(line, "%31[^\t]\t%255[^\t]\t%d\t%u\t%u\t%lld",
-               imported.name, imported.skin_code, &custom, &skin, &accessory,
-               &created) != 6)
-      continue;
-    if (imported.name[0] == '\0' || strlen(imported.skin_code) > MAX_SKIN_CODE_LEN)
-      continue;
+    if (line[0] == '#') continue;
+    char* code = strchr(line, '\t');
+    char* values = code ? strchr(code + 1, '\t') : NULL;
+    if (!values || code == line || code - line > SAVED_SKIN_NAME_LEN ||
+        values - code - 1 > MAX_SKIN_CODE_LEN ||
+        sscanf(values + 1, "%d\t%u\t%u\t%lld", &custom, &skin, &accessory, &created) != 4 ||
+        (custom && values == code + 1)) continue;
+    // Defaults can have an empty code, so keep both tabs when reading the row.
+    memcpy(imported.name, line, code - line);
+    memcpy(imported.skin_code, code + 1, values - code - 1);
     imported.custom_skin = custom != 0;
     imported.default_skin = (uint8_t)skin;
     imported.accessory = (uint8_t)accessory;
@@ -280,6 +286,13 @@ int ui_skin_editor_add_saved(tenv* env,const char* name,const unsigned char* gro
 // The saved skins as one table, shared by every My Skins window. A row
 // highlights and is clicked as a whole; the skin in use stays marked.
 // Returns the clicked row, or -1.
+static void saved_skins_popup_size(void) {
+  ImVec2 work = igGetMainViewport()->WorkSize;
+  ImVec2 limit = {fmaxf(1, work.x - 16), fmaxf(1, work.y - 16)};
+  igSetNextWindowSize((ImVec2){fminf(1100, limit.x), fminf(560, limit.y)}, ImGuiCond_Appearing);
+  igSetNextWindowSizeConstraints((ImVec2){fminf(900, limit.x), fminf(400, limit.y)}, limit, NULL, NULL);
+}
+
 static int saved_skins_table(tenv* env,float height,bool current_custom,const char* current_code,int current_default){
   int picked=-1;const float row_height=46,font=igGetFontSize(),text_offset=(row_height-font)*.5f;
   if(!saved_skin_count){
@@ -339,7 +352,7 @@ static int saved_skins_table(tenv* env,float height,bool current_custom,const ch
 bool ui_skin_editor_saved_picker_ex(tenv* env,char* name,size_t name_cap,char* code,size_t code_cap,int* default_skin,int* accessory){
   bool changed=false;
   ImGuiViewport* viewport=igGetMainViewport();
-  igSetNextWindowSize((ImVec2){1100,560},ImGuiCond_Appearing);igSetNextWindowSizeConstraints((ImVec2){900,400},(ImVec2){10000,10000},NULL,NULL);
+  saved_skins_popup_size();
   igSetNextWindowPos((ImVec2){viewport->Pos.x+viewport->Size.x*.5f,viewport->Pos.y+viewport->Size.y*.5f},ImGuiCond_Appearing,(ImVec2){.5f,.5f});
   if(igBeginPopupModal(LocalizeLabel("TEXT_MY_SKINS_C2D0926B"),NULL,0)){
     igTextDisabled("%s",LocalizeText("TEXT_RECORDING_SKIN_PICK_HINT"));igSpacing();
@@ -566,9 +579,7 @@ void ui_skin_editor(tenv* env) {
   }
 
   recent_skins_confirmation(env);
-  igSetNextWindowSize((ImVec2){1100, 560}, ImGuiCond_Appearing);
-  igSetNextWindowSizeConstraints((ImVec2){900, 400}, (ImVec2){10000, 10000},
-                                 NULL, NULL);
+  saved_skins_popup_size();
   igSetNextWindowPos((ImVec2){ctx->size[0] * 0.5f, ctx->size[1] * 0.5f},
                      ImGuiCond_Appearing, (ImVec2){0.5f, 0.5f});
   if (igBeginPopupModal(LocalizeLabel("TEXT_MY_SKINS_C2D0926B"), NULL, ImGuiWindowFlags_None)) {
@@ -606,9 +617,16 @@ void ui_skin_editor(tenv* env) {
       if (saved_skin_count == 0) {
         igOpenPopup_Str(LocalizeLabel("TEXT_SKIN_EXPORT_ERROR_19C20577"), ImGuiPopupFlags_None);
       } else {
+#ifdef __ANDROID__
+        const char* path = "app/res/user/skin-export.tmp";
+        int result = export_saved_skins(path) ? native_export_document(path, "vlither-skins.txt") : -1;
+        remove(path);
+        if (result < 0) ui_social_notify(LocalizeText("TEXT_SKIN_EXPORT_ERROR_19C20577"), true);
+#else
         char path[SKIN_DIALOG_PATH_MAX] = {0};
-        if (choose_skin_text_file(path, sizeof(path), true))
-          export_saved_skins(path);
+        if (choose_skin_text_file(path, sizeof(path), true) && !export_saved_skins(path))
+          ui_social_notify(LocalizeText("TEXT_SKIN_EXPORT_ERROR_19C20577"), true);
+#endif
       }
     }
     igSameLine(0, -1);

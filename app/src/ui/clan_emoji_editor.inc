@@ -145,7 +145,7 @@ static void clan_emoji_editor_forget(void){image_edit_cur=&image_edit_states[0];
 // The big view: the checkerboard, the square, the drag, the wheel and the erase clicks.
 static void emoji_edit_canvas(void){
   float side=EMOJI_EDIT_VIEW;ImVec2 at;igGetCursorScreenPos(&at);ImDrawList* draw=igGetWindowDrawList();
-  igInvisibleButton("##emoji_edit_canvas",(ImVec2){side,side},0);bool hovered=igIsItemHovered(0),activated=igIsItemActivated(),active=igIsItemActive();
+  igInvisibleButton("##emoji_edit_canvas",(ImVec2){side,side},0);touch_controls_canvas(false);bool hovered=igIsItemHovered(0),activated=igIsItemActivated(),active=igIsItemActive();
   float cell=side/12;for(int i=0;i<12;i++)for(int j=0;j<12;j++)ImDrawList_AddRectFilled(draw,(ImVec2){at.x+i*cell,at.y+j*cell},(ImVec2){at.x+(i+1)*cell,at.y+(j+1)*cell},(i+j)%2?0xff50443a:0xff3c322a,0,0);
   picture_atlas_draw(draw,emoji_edit.view,EMOJI_EDIT_VIEW,EMOJI_EDIT_VIEW,at,(ImVec2){at.x+side,at.y+side},0);
   ImDrawList_AddRect(draw,at,(ImVec2){at.x+side,at.y+side},0xffedb45b,0,0,2);

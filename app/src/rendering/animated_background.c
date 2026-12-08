@@ -27,6 +27,9 @@ struct animated_background {
   VkBuffer staging;
   VmaAllocation staging_memory;
   void* staging_data;
+  VkCommandBuffer upload_cmd;
+  VkFence upload_fence;
+  bool pending, handed_out;
   bool uploaded;   // the texture has had a frame: it is laid out for reading
   double started;  // when the first frame was shown, on now_seconds()
   // A GIF: every frame, and when each ends (milliseconds from the start), and the one shown.
@@ -34,8 +37,8 @@ struct animated_background {
   int frame_count, *ends, total, shown;
 #ifdef _WIN32
   // An MP4: a thread decodes it, keeping time, and hands over each frame as it is due.
-  bool video;
-  HANDLE thread, ready;
+  bool video, video_failed;
+  volatile LONG video_refs;
   CRITICAL_SECTION lock;
   volatile LONG stop;
   uint8_t* latest;
@@ -98,6 +101,12 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
 }
 // Its texture (one level, no mipmaps: it changes every frame) and the buffer frames go to it through.
 static bool make_texture(tcontext* ctx, animated_background* a) {
+  if (vkAllocateCommandBuffers(ctx->device, &(VkCommandBufferAllocateInfo){
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = ctx->cmd_pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1}, &a->upload_cmd) != VK_SUCCESS)
+    return false;
+  if (vkCreateFence(ctx->device, &(VkFenceCreateInfo){.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO},
+                    NULL, &a->upload_fence) != VK_SUCCESS) return false;
   texture* t = calloc(1, sizeof(texture));
   if (!t) return false;
   if (vmaCreateImage(ctx->allocator,
@@ -145,13 +154,20 @@ static bool make_texture(tcontext* ctx, animated_background* a) {
   a->tex = t;
   return true;
 }
-// A frame onto the texture. Frames already submitted read the texture before this runs: the queue keeps the order.
-static void upload(tcontext* ctx, animated_background* a, const uint8_t* pixels) {
+// All draws and uploads use the graphics queue. Leave the last frame on screen
+// while the staging buffer is still in use.
+static bool upload(tcontext* ctx, animated_background* a, const uint8_t* pixels) {
+  if (a->pending) {
+    if (vkGetFenceStatus(ctx->device, a->upload_fence) != VK_SUCCESS) return false;
+    a->pending = false;
+    if (vkResetFences(ctx->device, 1, &a->upload_fence) != VK_SUCCESS) return false;
+  }
   memcpy(a->staging_data, pixels, (size_t)a->w * a->h * 4);
   vmaFlushAllocation(ctx->allocator, a->staging_memory, 0, VK_WHOLE_SIZE);
-  VkCommandBuffer cmd = ctx->transfer_cmd;
-  vkResetCommandBuffer(cmd, 0);
-  vkBeginCommandBuffer(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO});
+  VkCommandBuffer cmd = a->upload_cmd;
+  if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS ||
+      vkBeginCommandBuffer(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}) != VK_SUCCESS) return false;
   barrier(cmd, a->tex->image, a->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
           a->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
           a->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -160,12 +176,11 @@ static void upload(tcontext* ctx, animated_background* a, const uint8_t* pixels)
                                               .imageExtent = {(uint32_t)a->w, (uint32_t)a->h, 1}});
   barrier(cmd, a->tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
           VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-  vkEndCommandBuffer(cmd);
-  vkQueueSubmit(ctx->queue, 1, &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd},
-                ctx->transfer_fence);
-  vkWaitForFences(ctx->device, 1, &ctx->transfer_fence, VK_TRUE, UINT64_MAX);
-  vkResetFences(ctx->device, 1, &ctx->transfer_fence);
-  a->uploaded = true;
+  if (vkEndCommandBuffer(cmd) != VK_SUCCESS ||
+      vkQueueSubmit(ctx->queue, 1, &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+          .commandBufferCount = 1, .pCommandBuffers = &cmd}, a->upload_fence) != VK_SUCCESS) return false;
+  a->pending = a->uploaded = true;
+  return true;
 }
 
 // A GIF: its frames read one at a time (stbi_gif_next puts each together over the ones before), each made smaller
@@ -296,6 +311,13 @@ static IMFSourceReader* mp4_reader(const wchar_t* path, int* w, int* h, LONG* st
   if (!ok && reader) { IMFSourceReader_Release(reader); reader = NULL; }
   return reader;
 }
+static void release_video(animated_background* a) {
+  if (InterlockedDecrement(&a->video_refs)) return;
+  DeleteCriticalSection(&a->lock);
+  free(a->latest);
+  free(a);
+}
+
 // The decoding thread: frames read in turn, each handed over when its time comes; at the end, from the start again.
 static DWORD WINAPI mp4_thread(void* argument) {
   animated_background* a = argument;
@@ -312,7 +334,7 @@ static DWORD WINAPI mp4_thread(void* argument) {
   bool first = true;
   double clock_start = 0;
   LONGLONG loop_base = 0, last = 0;  // 100 ns units: where this round started, and the last frame's time
-  while (reader && a->latest && frame && !a->stop) {
+  while (reader && a->latest && frame && !InterlockedCompareExchange(&a->stop, 0, 0)) {
     DWORD index = 0, flags = 0;
     LONGLONG at = 0;
     IMFSample* sample = NULL;
@@ -331,11 +353,13 @@ static DWORD WINAPI mp4_thread(void* argument) {
     }
     if (!sample) continue;
     IMFMediaBuffer* buffer = NULL;
+    bool decoded = false;
     BYTE* data = NULL;
     DWORD length = 0;
     if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &buffer)) && SUCCEEDED(IMFMediaBuffer_Lock(buffer, &data, NULL, &length))) {
       LONG pitch = stride < 0 ? -stride : stride;
-      if ((DWORD)pitch * h <= length) {
+      if (pitch >= w * 4 && (uint64_t)pitch * h <= length) {
+        decoded = true;
         // B, G, R, x rows (from the bottom when the stride is negative) as R, G, B, A, made smaller.
         for (int y = 0; y < a->h; y++) {
           int source_y = y * h / a->h;
@@ -354,6 +378,7 @@ static DWORD WINAPI mp4_thread(void* argument) {
     }
     if (buffer) IMFMediaBuffer_Release(buffer);
     IMFSample_Release(sample);
+    if (!decoded) continue;
     last = at;
     LONGLONG when = loop_base + at;
     if (first) {
@@ -361,23 +386,21 @@ static DWORD WINAPI mp4_thread(void* argument) {
       clock_start = now_seconds() - when / 1e7;
     } else {
       // Its time: waited for in small steps, so a stop is never long in coming.
-      for (double due = clock_start + when / 1e7; !a->stop && now_seconds() < due;) {
+      for (double due = clock_start + when / 1e7; !InterlockedCompareExchange(&a->stop, 0, 0) && now_seconds() < due;) {
         double left = due - now_seconds();
         Sleep(left > .02 ? 20 : (DWORD)(left * 1000) + 1);
       }
     }
     EnterCriticalSection(&a->lock);
     memcpy(a->latest, frame, (size_t)a->w * a->h * 4);
-    LeaveCriticalSection(&a->lock);
     InterlockedIncrement(&a->latest_seq);
-    if (a->ready) SetEvent(a->ready);
+    LeaveCriticalSection(&a->lock);
   }
   free(frame);
   if (reader) IMFSourceReader_Release(reader);
   if (started) mf.shutdown();
   if (com) CoUninitialize();
-  // Woken also when nothing could be read: the opener then sees no frame.
-  if (a->ready) SetEvent(a->ready);
+  release_video(a);
   return 0;
 }
 #endif
@@ -391,30 +414,28 @@ animated_background* animated_background_open(tcontext* ctx, const char* path, t
   FILE* f = fopen(path, "rb");
   if (f) { if (fread(head, 1, 4, f) != 4) head[0] = 0; fclose(f); }
   if (!memcmp(head, "GIF8", 4)) {
-    if (!gif_load(a, path) || !make_texture(ctx, a)) { animated_background_close(ctx, a); return NULL; }
-    upload(ctx, a, a->frames);
+    if (!gif_load(a, path) || !make_texture(ctx, a) || !upload(ctx, a, a->frames)) {
+      animated_background_close(ctx, a);
+      return NULL;
+    }
     a->shown = 0;
   }
 #ifdef _WIN32
   else {
     if (!mf_load() || !MultiByteToWideChar(CP_UTF8, 0, path, -1, a->path, 512)) { free(a); return NULL; }
     a->video = true;
+    a->video_refs = 2;
     InitializeCriticalSection(&a->lock);
-    a->ready = CreateEventA(NULL, FALSE, FALSE, NULL);
-    a->thread = a->ready ? CreateThread(NULL, 0, mp4_thread, a, 0, NULL) : NULL;
-    // The first frame (or the end of trying), a few seconds at most.
-    if (a->thread) WaitForSingleObject(a->ready, 8000);
-    if (!a->thread || !a->latest_seq || !make_texture(ctx, a)) { animated_background_close(ctx, a); return NULL; }
-    EnterCriticalSection(&a->lock);
-    upload(ctx, a, a->latest);
-    a->shown_seq = a->latest_seq;
-    LeaveCriticalSection(&a->lock);
+    HANDLE thread = CreateThread(NULL, 0, mp4_thread, a, 0, NULL);
+    if (!thread) { release_video(a); animated_background_close(ctx, a); return NULL; }
+    CloseHandle(thread);
   }
 #else
   else { free(a); return NULL; }
 #endif
   a->started = now_seconds();
   *tex = a->tex;
+  a->handed_out = *tex != NULL;
   return a;
 }
 
@@ -427,49 +448,53 @@ animated_background* animated_texture_create(tcontext* ctx, int w, int h, textur
   uint8_t* black = calloc((size_t)w * h, 4);
   if (!black || !make_texture(ctx, a)) { free(black); animated_background_close(ctx, a); return NULL; }
   for (size_t i = 3; i < (size_t)w * h * 4; i += 4) black[i] = 255;
-  upload(ctx, a, black);
+  bool queued = upload(ctx, a, black);
   free(black);
+  if (!queued) { animated_background_close(ctx, a); return NULL; }
   *tex = a->tex;
+  a->handed_out = true;
   return a;
 }
-void animated_texture_upload(tcontext* ctx, animated_background* a, const uint8_t* rgba) {
-  if (a && a->tex && rgba) upload(ctx, a, rgba);
+bool animated_texture_upload(tcontext* ctx, animated_background* a, const uint8_t* rgba) {
+  return a && a->tex && rgba && upload(ctx, a, rgba);
 }
-void animated_background_update(tcontext* ctx, animated_background* a) {
-  if (!a || !a->tex) return;
+texture* animated_background_update(tcontext* ctx, animated_background* a) {
+  if (!a) return NULL;
 #ifdef _WIN32
   if (a->video) {
-    LONG seq = a->latest_seq;
-    if (seq == a->shown_seq) return;
-    EnterCriticalSection(&a->lock);
-    upload(ctx, a, a->latest);
-    LeaveCriticalSection(&a->lock);
-    a->shown_seq = seq;
-    return;
+    LONG seq = InterlockedCompareExchange(&a->latest_seq, 0, 0);
+    if (seq != a->shown_seq && !a->video_failed) {
+      if (!a->tex && !make_texture(ctx, a)) a->video_failed = true;
+      if (!a->video_failed && TryEnterCriticalSection(&a->lock)) {
+        if (upload(ctx, a, a->latest)) a->shown_seq = a->latest_seq;
+        LeaveCriticalSection(&a->lock);
+      }
+    }
+    if (a->uploaded) a->handed_out = true;
+    return a->handed_out ? a->tex : NULL;
   }
 #endif
-  if (a->frame_count < 2 || a->total <= 0) return;
+  if (a->frame_count < 2 || a->total <= 0) return a->tex;
   int at = (int)fmod((now_seconds() - a->started) * 1000, a->total), frame = 0;
   while (frame < a->frame_count - 1 && a->ends[frame] <= at) frame++;
-  if (frame == a->shown) return;
-  upload(ctx, a, a->frames + (size_t)frame * a->w * a->h * 4);
-  a->shown = frame;
+  if (frame != a->shown && upload(ctx, a, a->frames + (size_t)frame * a->w * a->h * 4))
+    a->shown = frame;
+  return a->tex;
 }
 
 void animated_background_close(tcontext* ctx, animated_background* a) {
   if (!a) return;
 #ifdef _WIN32
-  if (a->video) {
-    a->stop = 1;
-    if (a->thread) { WaitForSingleObject(a->thread, 5000); CloseHandle(a->thread); }
-    if (a->ready) CloseHandle(a->ready);
-    DeleteCriticalSection(&a->lock);
-    free(a->latest);
-  }
+  if (a->video) InterlockedExchange(&a->stop, 1);
 #endif
+  if (a->pending) vkWaitForFences(ctx->device, 1, &a->upload_fence, VK_TRUE, UINT64_MAX);
+  if (a->upload_cmd) vkFreeCommandBuffers(ctx->device, ctx->cmd_pool, 1, &a->upload_cmd);
+  if (a->upload_fence) vkDestroyFence(ctx->device, a->upload_fence, NULL);
   if (a->staging) vmaDestroyBuffer(ctx->allocator, a->staging, a->staging_memory);
-  // A texture never handed out (it failed on the way) is let go here; one handed out is the caller's.
-  if (a->tex && !a->uploaded) destroy_texture(ctx, a->tex);
+  if (a->tex && !a->handed_out) destroy_texture(ctx, a->tex);
+#ifdef _WIN32
+  if (a->video) { release_video(a); return; }
+#endif
   free(a->frames);
   free(a->ends);
   free(a);

@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/gif_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-01]
+ *
+ * Notes:
+ *  - GIF and picture loading; 2K still profile banners keep their size up to 1920 x 480 (picture atlas limit)
+ */
 // GIFs in chat. A GIF message is the text <gif>URL</gif>: the server keeps no picture, every client loads it
 // from GIPHY's picture hosts itself. Here: loading and showing them, the picker (search and favorites).
 #define GIF_SLOTS 96
@@ -80,7 +89,8 @@ static bool gif_decode(gif_picture* g,const unsigned char* data,int length){
   // What of each frame is kept: all of it, or for a profile picture its middle square.
   int left=0,top=0,across=w,down=h;
   if(g->square){int side=w<h?w:h;left=(w-side)/2;top=(h-side)/2;across=down=side;ow=oh=64;}
-  if(g->banner){ow=SOCIAL_BANNER_W;oh=SOCIAL_BANNER_H;}
+  // A 2K still banner (SVIP, backend banners.go) keeps its size up to 1920 x 480, the atlas' limit.
+  if(g->banner){ow=SOCIAL_BANNER_W;oh=SOCIAL_BANNER_H;if(still&&w>SOCIAL_BANNER_W&&w>=h*3){ow=w>1920?1920:w;oh=ow/4;}}
   int step=(frames+GIF_FRAMES-1)/GIF_FRAMES,kept=(frames+step-1)/step;
   uint32_t* pixels=malloc((size_t)kept*ow*oh*4);if(!pixels){stbi_image_free(all);stbi_image_free(delays);return false;}
   int total=0;

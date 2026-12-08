@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/ui/settings_benchmark.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - preset benchmark (live server) and the settings FPS probe (offline preview world, GPU timestamps)
+ *  - the probe only reruns when fps_probe_snapshot changes; add new render-cost settings there
+ */
 #include "settings_benchmark.h"
 #include "benchmark_stats.h"
 #include "settings.h"
@@ -154,4 +164,223 @@ void settings_benchmark_window(tenv* env){
  if(bench.running){if(igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"),(ImVec2){140,0})||igIsKeyPressed_Bool(ImGuiKey_Escape,false))benchmark_finish(env,true);}else{igSetNextItemWidth(160);igCombo_Str_arr("##benchmark_mode",&bench.mode,(const char*[]){LocalizeText("TEXT_REVERSE_STEERING_NORMAL"),LocalizeText("TEXT_REVERSE_STEERING_ASSIST")},2,-1);igSameLine(0,10);if(igButton(LocalizeLabel("TEXT_BENCHMARK_AGAIN"),(ImVec2){130,0}))benchmark_begin(env);igSameLine(0,10);if(igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"),(ImVec2){100,0})||igIsKeyPressed_Bool(ImGuiKey_Escape,false))igCloseCurrentPopup();}
  igEndPopup();
 }
-void settings_benchmark_destroy(tenv* env){benchmark_finish(env,true);benchmark_query_destroy(env);bench.open=false;}
+#ifndef __ANDROID__
+enum { FPS_PROBE_SLOTS = 16 };
+// delay: quiet time after the last render change, so dragging a slider does not restart it every frame.
+static const double fps_probe_delay = 1.5, fps_probe_warmup = .25, fps_probe_duration = 1.25;
+// What the probe's render cost depends on. Colours, cursor, hotkeys, UI and the like are left out.
+typedef struct {
+ gameplay_mode modes[2];
+ bool resolution_auto, bot_detection, spines[2], game_image, game_custom, game_default, head_marker, race, danger;
+ float resolution_scale, transparency[2];
+ int transparency_mode[2], spine_targets[2], head_marker_style;
+ unsigned game_revision;
+ background_game_galaxy galaxy;
+ bool mouth[2], emotions[2], village[2], gore[2], gore_splatter[2], gore_decals[2], gore_skeletons[2], limbs[2];
+ int limb_style[2], limb_pairs[2], hide_food[2];
+ bool high_visibility[2], food_neon[2], food_rotation[2], food_colors[2], food_random[2], segment_colors[2];
+ bool classic_look[2], smooth_skin[2], snake_tags[2], map_center;
+ float food_opacity[2];
+} fps_probe_settings;
+
+static void fps_probe_snapshot(const user_settings* s, fps_probe_settings* o) {
+ memset(o, 0, sizeof(*o)); // padding too, it is memcmp'd
+ for (int m = 0; m < 2; m++) {
+  o->modes[m] = s->modes[m];
+  o->modes[m].show_crosshair = false;
+  o->modes[m].bg_scale = 0;
+  glm_vec3_zero(o->modes[m].food_color);
+  o->mouth[m] = s->mouth[m]; o->emotions[m] = s->emotions[m]; o->village[m] = s->village[m];
+  o->gore[m] = s->gore[m]; o->gore_splatter[m] = s->gore_splatter[m]; o->gore_decals[m] = s->gore_decals[m]; o->gore_skeletons[m] = s->gore_skeletons[m];
+  o->limbs[m] = s->limbs[m]; o->limb_style[m] = s->limb_style[m]; o->limb_pairs[m] = s->limb_pairs[m]; o->hide_food[m] = s->hide_food[m];
+  o->high_visibility[m] = s->high_visibility[m]; o->food_rotation[m] = s->food_rotation[m];
+  o->food_colors[m] = s->food_colors[m].enabled; o->food_random[m] = s->food_colors[m].random; o->segment_colors[m] = s->boost_segment_colors[m];
+  o->classic_look[m] = s->classic_look[m]; o->smooth_skin[m] = s->smooth_skin[m]; o->snake_tags[m] = s->show_snake_tags[m];
+  o->food_opacity[m] = s->food_opacity[m];
+ }
+ o->resolution_auto = s->resolution_auto; o->resolution_scale = s->resolution_scale;
+ o->bot_detection = s->bot_detection;
+ o->spines[0] = s->normal_snake_spine; o->spines[1] = s->assist_snake_spine;
+ o->spine_targets[0] = s->normal_spine_targets; o->spine_targets[1] = s->assist_spine_targets;
+ o->transparency[0] = s->normal_skin_transparency; o->transparency[1] = s->assist_skin_transparency;
+ o->transparency_mode[0] = s->normal_transparency_mode; o->transparency_mode[1] = s->assist_transparency_mode;
+ o->food_neon[0] = s->normal_food_neon; o->food_neon[1] = s->assist_food_neon;
+ o->game_custom = s->custom_game_background; o->game_image = s->game_background_image; o->game_revision = s->game_background_revision;
+ o->game_default = s->game_default_background; o->galaxy = s->game_galaxy;
+ glm_vec3_zero(o->galaxy.color); glm_vec3_zero(o->galaxy.galaxy.color2);
+ o->head_marker = s->head_marker; o->head_marker_style = s->head_marker_style;
+ o->race = s->race_detection; o->danger = s->danger_hints;
+ o->map_center = s->map_center_enabled;
+}
+
+static struct {
+ fps_probe_settings settings;
+ VkQueryPool queries;
+ uint64_t timestamp_mask;
+ float timestamp_period;
+ int width, height, render_width, render_height, mode, countdown;
+ unsigned generation;
+ bool initialized, supported, known, pending, sampling;
+ double started, phase_started, cpu_ms;
+ struct { double cpu_ms, gpu_ms; unsigned frames; } result[2];
+ struct { unsigned generation; int mode; double cpu_ms; } slots[FPS_PROBE_SLOTS];
+} fps_probe;
+
+static void fps_probe_init(tcontext* ctx) {
+ fps_probe.initialized = true;
+ if (ctx->fif > FPS_PROBE_SLOTS) return;
+ uint32_t count = 0;
+ vkGetPhysicalDeviceQueueFamilyProperties(ctx->ph_device, &count, NULL);
+ if (ctx->queue_family >= count) return;
+ VkQueueFamilyProperties* families = calloc(count, sizeof(*families));
+ if (!families) return;
+ vkGetPhysicalDeviceQueueFamilyProperties(ctx->ph_device, &count, families);
+ unsigned bits = families[ctx->queue_family].timestampValidBits;
+ free(families);
+ if (!bits) return;
+ VkPhysicalDeviceProperties props;
+ vkGetPhysicalDeviceProperties(ctx->ph_device, &props);
+ fps_probe.timestamp_period = props.limits.timestampPeriod;
+ fps_probe.timestamp_mask = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+ VkQueryPoolCreateInfo info = {
+  .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+  .queryType = VK_QUERY_TYPE_TIMESTAMP,
+  .queryCount = 2 * ctx->fif,
+ };
+ fps_probe.supported = vkCreateQueryPool(ctx->device, &info, NULL, &fps_probe.queries) == VK_SUCCESS;
+}
+
+int settings_fps_read(float cpu_ms[2], float gpu_ms[2]) {
+ for (int mode = 0; mode < 2; mode++) {
+  unsigned frames = fps_probe.pending ? 0 : fps_probe.result[mode].frames;
+  cpu_ms[mode] = frames ? fps_probe.result[mode].cpu_ms / frames : 0;
+  gpu_ms[mode] = frames ? fps_probe.result[mode].gpu_ms / frames : 0;
+ }
+ return fps_probe.countdown;
+}
+
+static void fps_probe_close_world(tenv* env) {
+ if (preview_world_benchmark_active() && env->usr->gdata.conn == DISCONNECTED)
+  preview_world_close(env);
+}
+
+bool settings_fps_prepare(tenv* env, double now, bool available) {
+ tuser_data* usr = env->usr;
+ tcontext* ctx = env->ctx;
+ renderer* r = usr->r;
+ fps_probe_settings now_settings;
+ fps_probe.countdown = 0;
+ if (usr->gdata.curr_screen != SETTINGS || usr->gdata.conn != DISCONNECTED) {
+  if (fps_probe.pending) fps_probe.known = false;
+  fps_probe.pending = false;
+  fps_probe_close_world(env);
+  return false;
+ }
+ if (!fps_probe.initialized) fps_probe_init(ctx);
+ if (!fps_probe.supported) return false;
+
+ if (!fps_probe.known || fps_probe.width != ctx->size[0] || fps_probe.height != ctx->size[1] ||
+     fps_probe.render_width != r->size[0] || fps_probe.render_height != r->size[1] ||
+     (fps_probe_snapshot(&usr->usrs, &now_settings), memcmp(&fps_probe.settings, &now_settings, sizeof(now_settings)))) {
+  fps_probe.settings = now_settings;
+  fps_probe.width = ctx->size[0];
+  fps_probe.height = ctx->size[1];
+  fps_probe.render_width = r->size[0];
+  fps_probe.render_height = r->size[1];
+  fps_probe.known = fps_probe.pending = true;
+  fps_probe.started = 0;
+  fps_probe.generation++;
+  memset(fps_probe.result, 0, sizeof(fps_probe.result));
+  fps_probe_close_world(env);
+ }
+ if (!fps_probe.pending) return false;
+ // The visible previews and the preset benchmark already own the renderer.
+ if (!available || bench.running || r->scene_image_wanted || r->scene_shown || r->recording_skin ||
+     usr->viewport_widget.resize_pending || ctx->size[0] <= 0 || ctx->size[1] <= 0) {
+  if (fps_probe.started) {
+   fps_probe.generation++;
+   memset(fps_probe.result, 0, sizeof(fps_probe.result));
+   fps_probe.started = 0;
+  }
+  fps_probe_close_world(env);
+  return false;
+ }
+ if (!fps_probe.started) {
+  fps_probe.started = now;
+  fps_probe.phase_started = now + fps_probe_delay;
+  fps_probe.mode = 0;
+ }
+ double elapsed = now - fps_probe.phase_started;
+ if (elapsed >= fps_probe_duration) {
+  fps_probe_close_world(env);
+  if (fps_probe.mode == 1) {
+   fps_probe.pending = false;
+   return false;
+  }
+  fps_probe.mode = 1;
+  fps_probe.phase_started = now;
+  elapsed = 0;
+ }
+ fps_probe.countdown = (int)fmax(1, ceil(fps_probe.phase_started + (2 - fps_probe.mode) * fps_probe_duration - now));
+ if (elapsed < 0) return false;
+ fps_probe.sampling = elapsed >= fps_probe_warmup;
+
+ igSetNextWindowPos(igGetMainViewport()->Pos, ImGuiCond_Always, (ImVec2){0, 0});
+ igSetNextWindowSize(igGetMainViewport()->Size, ImGuiCond_Always);
+ igBegin("##fps_probe", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+         ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+ ImGuiWindow* window = igGetCurrentWindow();
+ double started = glfwGetTime();
+ bool drawn = preview_world_frame(env, "TEXT_PRESET_BENCHMARK", fps_probe.mode,
+                                  0, 0, ctx->size[0], ctx->size[1], 1);
+ fps_probe.cpu_ms = (glfwGetTime() - started) * 1000;
+ igEnd();
+ igSetWindowHiddenAndSkipItemsForCurrentFrame(window);
+ return drawn;
+}
+
+void settings_fps_render(tenv* env, vec4 background) {
+ tcontext* ctx = env->ctx;
+ int slot = ctx->current_frame, first = slot * 2;
+ VkCommandBuffer cmd = ctx->frames[slot].cmd;
+ // The frame fence has already completed. Ignore samples from superseded runs.
+ if (fps_probe.slots[slot].generation == fps_probe.generation) {
+  uint64_t ticks[2];
+  if (vkGetQueryPoolResults(ctx->device, fps_probe.queries, first, 2, sizeof(ticks), ticks,
+                            sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+   double ms = ((ticks[1] - ticks[0]) & fps_probe.timestamp_mask) * fps_probe.timestamp_period / 1e6;
+   if (ms > 0 && ms < 1000) {
+    int mode = fps_probe.slots[slot].mode;
+    fps_probe.result[mode].cpu_ms += fps_probe.slots[slot].cpu_ms;
+    fps_probe.result[mode].gpu_ms += ms;
+    fps_probe.result[mode].frames++;
+   }
+  }
+ }
+ fps_probe.slots[slot].generation = 0;
+ if (fps_probe.sampling) {
+  vkCmdResetQueryPool(cmd, fps_probe.queries, first, 2);
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, fps_probe.queries, first);
+ }
+ double started = glfwGetTime();
+ renderer_render(env->usr->r, ctx, background);
+ if (fps_probe.sampling) {
+  vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, fps_probe.queries, first + 1);
+  fps_probe.slots[slot].generation = fps_probe.generation;
+  fps_probe.slots[slot].mode = fps_probe.mode;
+  fps_probe.slots[slot].cpu_ms = fps_probe.cpu_ms + (glfwGetTime() - started) * 1000;
+ }
+}
+#endif
+
+void settings_benchmark_destroy(tenv* env){
+ benchmark_finish(env,true);benchmark_query_destroy(env);bench.open=false;
+#ifndef __ANDROID__
+ fps_probe_close_world(env);
+ if (fps_probe.queries) {
+  vkDeviceWaitIdle(env->ctx->device);
+  vkDestroyQueryPool(env->ctx->device, fps_probe.queries, NULL);
+ }
+ memset(&fps_probe, 0, sizeof(fps_probe));
+#endif
+}

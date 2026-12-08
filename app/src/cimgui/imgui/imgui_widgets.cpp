@@ -889,14 +889,16 @@ bool ImGui::ArrowButton(const char* str_id, ImGuiDir dir)
 }
 
 // Button to close a window
-bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
+bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos, float size)
 {
     ImGuiContext& g = *GImGui;
     ImGuiWindow* window = g.CurrentWindow;
 
     // Tweak 1: Shrink hit-testing area if button covers an abnormally large proportion of the visible region. That's in order to facilitate moving the window away. (#3825)
     // This may better be applied as a general hit-rect reduction mechanism for all widgets to ensure the area to move window is always accessible?
-    const ImRect bb(pos, pos + ImVec2(g.FontSize, g.FontSize));
+    if (size <= 0.0f)
+        size = g.FontSize;
+    const ImRect bb(pos, pos + ImVec2(size, size));
     ImRect bb_interact = bb;
     const float area_to_visible_ratio = window->OuterRectClipped.GetArea() / bb.GetArea();
     if (area_to_visible_ratio < 1.5f)
@@ -920,9 +922,9 @@ bool ImGui::CloseButton(ImGuiID id, const ImVec2& pos)
     // const ImU32 cross_col = GetColorU32(ImGuiCol_Text);
     const ImU32 cross_col = hovered ? IM_COL32(255, 110, 110, 255) : IM_COL32(235, 60, 60, 255);
     const ImVec2 cross_center = bb.GetCenter() - ImVec2(0.5f, 0.5f);
-    const float cross_extent = g.FontSize * 0.5f * 0.7071f - 1.0f;
+    const float cross_extent = size * 0.5f * 0.7071f - 1.0f;
     // const float cross_thickness = 2.0f; // FIXME-DPI
-    const float cross_thickness = 3.0f;
+    const float cross_thickness = ImMin(6.0f, 3.0f * ImSqrt(size / g.FontSize));
     window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, +cross_extent), cross_center + ImVec2(-cross_extent, -cross_extent), cross_col, cross_thickness);
     window->DrawList->AddLine(cross_center + ImVec2(+cross_extent, -cross_extent), cross_center + ImVec2(-cross_extent, +cross_extent), cross_col, cross_thickness);
 

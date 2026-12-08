@@ -352,12 +352,17 @@ static void partner_settings_body(const social_snapshot* d) {
     if (waiting) {
       centered_heading(LocalizeText("TEXT_PARTNER_WAITING"), (ImVec4){1, .72f, .3f, 1});
       igPushTextWrapPos(0); igTextDisabled("%s", waiting->reason); igPopTextWrapPos();
+      centered_heading(LocalizeText("TEXT_PARTNER_REPLACES"), (ImVec4){.65f, .7f, .75f, 1});
     }
     igTextUnformatted(LocalizeText("TEXT_PARTNER_REASON"), NULL);
     igInputTextMultiline("##partner_reason", reason, sizeof(reason), (ImVec2){-1, igGetTextLineHeight() * 5}, 0, NULL, NULL);
     // Denied: a day before asking again.
     bool retry = d->self_partner_retry_at > time(NULL);
     if (retry) { char stamp[32], line[128]; date_text(d->self_partner_retry_at, stamp, sizeof(stamp)); snprintf(line, sizeof(line), LocalizeText("TEXT_PARTNER_RETRY_AT"), stamp); centered_heading(line, (ImVec4){1, .72f, .3f, 1}); }
+    // A waiting request can be replaced once a day (backend partnerRequestCooldown).
+    time_t again = waiting ? waiting->created_at + 86400 : 0;
+    bool cooling = again > time(NULL);
+    if (cooling) { char stamp[32], line[128]; date_text(again, stamp, sizeof(stamp)); snprintf(line, sizeof(line), LocalizeText("TEXT_PARTNER_AGAIN_AT"), stamp); centered_heading(line, (ImVec4){1, .72f, .3f, 1}); }
     partner_contract(d);
     igSpacing();partner_heading("TEXT_PARTNER_EULA_TITLE");
     ui_social_begin_child("##partner_agreement",(ImVec2){0,igGetTextLineHeight()*12},ImGuiChildFlags_Borders,0);
@@ -367,12 +372,19 @@ static void partner_settings_body(const social_snapshot* d) {
     if(igCheckbox("##partner_eula_accept",&agreement))ui_settings_mark_seen("TEXT_PARTNER_EULA_ACCEPT");
     bool fresh=!ui_settings_seen("TEXT_PARTNER_EULA_ACCEPT");float gap=8;if(fresh){ImVec2 end;igGetItemRectMax(&end);gap+=ui_settings_new_bubble_for(end.x+6,end.y-igGetFrameHeight(),igGetFrameHeight(), "TEXT_PARTNER_EULA_ACCEPT")+6;}
     igSameLine(0,gap);igPushTextWrapPos(0);igTextUnformatted(LocalizeText("TEXT_PARTNER_EULA_ACCEPT"),NULL);igPopTextWrapPos();
-    bool usable = reason[strspn(reason, " \n")] != 0 && !retry && agreement;
+    // Send stays clickable with fields missing: the click says what is missing (only the waits grey it out).
+    static bool tried;
+    bool has_reason = reason[strspn(reason, " \n")] != 0;
+    const char* missing = !has_reason && !agreement ? "TEXT_PARTNER_MISSING_BOTH" : !has_reason ? "TEXT_PARTNER_MISSING_REASON" : !agreement ? "TEXT_PARTNER_MISSING_AGREEMENT" : NULL;
     const char* send = LocalizeLabel(waiting ? "TEXT_PARTNER_REQUEST_AGAIN" : "TEXT_PARTNER_REQUEST");
     igGetContentRegionAvail(&room); igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - action_width(send)) * .5f));
-    igBeginDisabled(!usable);
-    if (colored_action(send, true) && usable && run((social_command){.action = SOCIAL_PARTNER_REQUEST_SEND, .text = reason, .value = 2})) {reason[0] = 0;agreement=false;}
+    igBeginDisabled(retry || cooling);
+    if (colored_action(send, true) && !retry && !cooling) {
+      if (missing) { tried = true; show_toast(LocalizeText(missing), true); }
+      else if (run((social_command){.action = SOCIAL_PARTNER_REQUEST_SEND, .text = reason, .value = 2})) { reason[0] = 0; agreement = false; tried = false; }
+    }
     igEndDisabled();
+    if (tried && missing) { igPushTextWrapPos(0); centered_heading(LocalizeText(missing), (ImVec4){1, .35f, .35f, 1}); igPopTextWrapPos(); }
     return;
   }
 

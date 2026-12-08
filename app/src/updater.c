@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <stdio.h>
+#include <io.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <ctype.h>
@@ -114,9 +115,13 @@ static bool hash_file(const char* path, char sha[65], unsigned long long* size) 
 typedef bool (*http_sink)(void* context, const char* data, DWORD size);
 static int http_get(const char* url, http_sink sink, void* context) {
   HINTERNET session = NULL, connection = NULL, request = NULL;int result = 0;
-  wchar_t wide[768], host[256], path[640];URL_COMPONENTS parts = {0};parts.dwStructSize = sizeof(parts);
-  parts.lpszHostName = host;parts.dwHostNameLength = 256;parts.lpszUrlPath = path;parts.dwUrlPathLength = 640;
-  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, -1, wide, 768) || !WinHttpCrackUrl(wide, 0, 0, &parts)) return 0;
+  wchar_t wide[900], host[256], path[900], query[900];URL_COMPONENTS parts = {0};parts.dwStructSize = sizeof(parts);
+  parts.lpszHostName = host;parts.dwHostNameLength = 256;parts.lpszUrlPath = path;parts.dwUrlPathLength = 900;
+  parts.lpszExtraInfo = query;parts.dwExtraInfoLength = 900;
+  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, -1, wide, 900) ||
+      !WinHttpCrackUrl(wide, 0, 0, &parts) || parts.dwUrlPathLength + parts.dwExtraInfoLength >= 900) return 0;
+  memcpy(path + parts.dwUrlPathLength, query, parts.dwExtraInfoLength * sizeof(*path));
+  path[parts.dwUrlPathLength + parts.dwExtraInfoLength] = 0;
   bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
   if (!secure && wcscmp(host, L"127.0.0.1")) return 0;
   session = WinHttpOpen(L"Vlither/Extended", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -268,65 +273,147 @@ static DWORD WINAPI download_worker(void* unused) {
   return 0;
 }
 
-// Moves the staged files into place: resources first, the program last. Each file it replaces is
-// first moved aside into the staging folder; if any step fails (a resource or the program), every
-// file already placed is put back, so the old program never runs against half-new resources. The
-// running program cannot be overwritten but can be renamed aside. Returns whether the program changed.
-typedef struct installed_file { char path[256]; bool existed; } installed_file;
+// Save the list of original files before touching the install. A failed restore
+// leaves the journal and backups in place for the next start.
+#define UPDATE_READY STAGING "\\ready.txt"
+#define UPDATE_JOURNAL STAGING "\\rollback.txt"
+#define UPDATE_COMPLETE STAGING "\\installed.txt"
+#define UPDATE_MOVE (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+typedef struct installed_file { char path[184]; bool existed, remove_only; } installed_file;
+
 static void backup_path(const char* path, char* out, size_t size) {
-  snprintf(out, size, STAGING "\\backup\\%s", path);for (char* c = out; *c; c++) if (*c == '/') *c = '\\';
+  if (is_executable(path)) snprintf(out, size, OLD_PROGRAMS "\\%s.old", path);
+  else snprintf(out, size, STAGING "\\backup\\%s", path);
+  for (char* c = out; *c; c++) if (*c == '/') *c = '\\';
 }
-static void roll_back(installed_file* done, size_t count) {
-  for (size_t i = count; i-- > 0;) {
-    char target[MAX_PATH], backup[MAX_PATH];local_path(done[i].path, target, sizeof(target));backup_path(done[i].path, backup, sizeof(backup));
-    SetFileAttributesA(target, FILE_ATTRIBUTE_NORMAL);DeleteFileA(target);
-    if (done[i].existed) MoveFileExA(backup, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
+
+static bool remove_file(const char* path) {
+  if (DeleteFileA(path)) return true;
+  DWORD error = GetLastError();
+  return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+static void clean_install(void) {
+  // Keep the completion marker until the stale ready list is gone.
+  if (remove_file(UPDATE_READY)) remove_tree(STAGING);
+}
+
+static bool restore_file(const installed_file* file) {
+  char target[MAX_PATH], backup[MAX_PATH];
+  local_path(file->path, target, sizeof(target));
+  if (!target[0]) return false;
+  if (!file->existed) return remove_file(target);
+  backup_path(file->path, backup, sizeof(backup));
+  if (GetFileAttributesA(backup) == INVALID_FILE_ATTRIBUTES) {
+    DWORD error = GetLastError();
+    return (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) &&
+           GetFileAttributesA(target) != INVALID_FILE_ATTRIBUTES;
   }
+  if (MoveFileExA(backup, target, UPDATE_MOVE)) return true;
+  if (!is_executable(file->path)) return false;
+  // Recovery may be running the new exe. Windows can rename a loaded image.
+  if (GetFileAttributesA(target) != INVALID_FILE_ATTRIBUTES &&
+      !MoveFileExA(target, OLD_PROGRAMS "\\aborted.exe", UPDATE_MOVE)) return false;
+  return MoveFileExA(backup, target, UPDATE_MOVE);
 }
+
+static bool recover_install(void) {
+  FILE* journal = fopen(UPDATE_JOURNAL, "rb");
+  if (!journal) return false;
+  installed_file* list = calloc(UPDATER_FILES + 1, sizeof(*list));
+  size_t count = 0;
+  char line[256];
+  bool ok = list != NULL;
+  while (ok && fgets(line, sizeof(line), journal)) {
+    char* end = strpbrk(line, "\r\n");
+    if (!end || count > UPDATER_FILES || (line[0] != '0' && line[0] != '1') || line[1] != ' ') { ok = false; break; }
+    *end = 0;
+    if (!valid_path(line + 2)) { ok = false; break; }
+    snprintf(list[count].path, sizeof(list[count].path), "%s", line + 2);
+    list[count++].existed = line[0] == '1';
+  }
+  if (ferror(journal) || !count) ok = false;
+  fclose(journal);
+  if (ok) while (count) if (!restore_file(&list[--count])) ok = false;
+  free(list);
+  if (!ok || !MoveFileExA(UPDATE_JOURNAL, UPDATE_COMPLETE, UPDATE_MOVE)) return false;
+  clean_install();
+  return true;
+}
+
 static bool install_staged(void) {
-  FILE* ready = fopen(STAGING "\\ready.txt", "rb");if (!ready) return false;
-  installed_file* done = calloc(UPDATER_FILES, sizeof(*done));size_t done_count = 0;
-  if (!done) { fclose(ready);return false; }
-  char line[256], program[184] = "";bool ok = true, replaced = false, first = true,marker_pending=false;
-  char changelog[MAX_PATH];local_path(UPDATER_CHANGELOG, changelog, sizeof(changelog));DeleteFileA(changelog);
+  FILE* ready = fopen(UPDATE_READY, "rb");
+  if (!ready) return false;
+  installed_file* list = calloc(UPDATER_FILES + 1, sizeof(*list));
+  size_t count = 0;
+  char line[256], program[184] = "", marker[184] = "";
+  bool ok = list && fgets(line, sizeof(line), ready);
+  bool changelog = false;
   while (ok && fgets(line, sizeof(line), ready)) {
-    line[strcspn(line, "\r\n")] = 0;if (first) { first = false;continue; } // the version
-    if (!line[0]) continue;
-    if (!valid_path(line)) { ok = false;break; }
-    if(!strcmp(line,RELEASE_MARKER)){marker_pending=true;continue;}
-    if (is_executable(line)) { snprintf(program, sizeof(program), "%s", line);continue; }
-    if (done_count >= UPDATER_FILES) { ok = false;break; }
-    char staged[MAX_PATH], target[MAX_PATH], backup[MAX_PATH];staged_path(line, staged, sizeof(staged));local_path(line, target, sizeof(target));backup_path(line, backup, sizeof(backup));
-    if (GetFileAttributesA(staged) == INVALID_FILE_ATTRIBUTES) { ok = false;break; }
-    make_parents(target);SetFileAttributesA(target, FILE_ATTRIBUTE_NORMAL);
-    bool existed = GetFileAttributesA(target) != INVALID_FILE_ATTRIBUTES;
-    if (existed) {
-      make_parents(backup);
-      if (!MoveFileExA(target, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) { ok = false;break; }
-    }
-    if (!MoveFileExA(staged, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
-      if (existed) MoveFileExA(backup, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
-      ok = false;break;
-    }
-    snprintf(done[done_count].path, sizeof(done[done_count].path), "%s", line);done[done_count++].existed = existed;
+    line[strcspn(line, "\r\n")] = 0;
+    if (!valid_path(line) || count >= UPDATER_FILES) { ok = false; break; }
+    if (is_executable(line)) { snprintf(program, sizeof(program), "%s", line); continue; }
+    if (!strcmp(line, RELEASE_MARKER)) { snprintf(marker, sizeof(marker), "%s", line); continue; }
+    if (!strcmp(line, UPDATER_CHANGELOG)) changelog = true;
+    snprintf(list[count++].path, sizeof(list[0].path), "%s", line);
   }
+  if (ferror(ready)) ok = false;
   fclose(ready);
-  if (ok && program[0]) {
-    // The running program cannot be deleted, only moved: it goes into the data folder, not beside itself.
-    char staged[MAX_PATH], target[MAX_PATH], old[MAX_PATH + 8];staged_path(program, staged, sizeof(staged));local_path(program, target, sizeof(target));
-    CreateDirectoryA(OLD_PROGRAMS, NULL);snprintf(old, sizeof(old), OLD_PROGRAMS "\\%s.old", program);
-    DeleteFileA(old);
-    if (target[0] && MoveFileExA(target, old, MOVEFILE_REPLACE_EXISTING)) {
-      if (MoveFileExA(staged, target, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) replaced = true;
-      else MoveFileExA(old, target, 0);
-    }
-    if (!replaced) ok = false; // the old program stays, so its old resources come back too
+  if (!ok || count + !!program[0] + !!marker[0] > UPDATER_FILES) { free(list); return false; }
+  if (!changelog) {
+    snprintf(list[count].path, sizeof(list[0].path), "%s", UPDATER_CHANGELOG);
+    list[count++].remove_only = true;
   }
-  if (!ok) roll_back(done, done_count);
-  if(ok&&marker_pending){char staged[MAX_PATH],target[MAX_PATH];staged_path(RELEASE_MARKER,staged,sizeof(staged));local_path(RELEASE_MARKER,target,sizeof(target));make_parents(target);MoveFileExA(staged,target,MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED|MOVEFILE_WRITE_THROUGH);}
-  free(done);
-  remove_tree(STAGING);
-  return replaced;
+  if (program[0]) snprintf(list[count++].path, sizeof(list[0].path), "%s", program);
+  if (marker[0]) snprintf(list[count++].path, sizeof(list[0].path), "%s", marker);
+
+  FILE* journal = fopen(STAGING "\\rollback.tmp", "wb");
+  ok = journal != NULL;
+  for (size_t i = 0; ok && i < count; i++) {
+    char target[MAX_PATH], staged[MAX_PATH];
+    local_path(list[i].path, target, sizeof(target));
+    staged_path(list[i].path, staged, sizeof(staged));
+    DWORD attributes = GetFileAttributesA(target);
+    DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
+    list[i].existed = attributes != INVALID_FILE_ATTRIBUTES;
+    ok = target[0] && (list[i].existed ? !(attributes & FILE_ATTRIBUTE_DIRECTORY) :
+        (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND));
+    if (!list[i].remove_only) {
+      attributes = GetFileAttributesA(staged);
+      ok = ok && attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    if (ok) ok = fprintf(journal, "%d %s\n", list[i].existed, list[i].path) > 0;
+  }
+  if (journal) {
+    if (ok && (fflush(journal) || !FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(journal))))) ok = false;
+    if (fclose(journal)) ok = false;
+  }
+  if (!ok || !MoveFileExA(STAGING "\\rollback.tmp", UPDATE_JOURNAL, UPDATE_MOVE)) {
+    free(list);
+    clean_install();
+    return false;
+  }
+  for (size_t i = 0; ok && i < count; i++) {
+    char target[MAX_PATH], staged[MAX_PATH], backup[MAX_PATH];
+    local_path(list[i].path, target, sizeof(target));
+    staged_path(list[i].path, staged, sizeof(staged));
+    if (list[i].existed) {
+      backup_path(list[i].path, backup, sizeof(backup));
+      make_parents(backup);
+      ok = MoveFileExA(target, backup, UPDATE_MOVE);
+    }
+    if (ok && !list[i].remove_only) {
+      make_parents(target);
+      ok = MoveFileExA(staged, target, UPDATE_MOVE);
+    }
+  }
+  free(list);
+  if (!ok || !MoveFileExA(UPDATE_JOURNAL, UPDATE_COMPLETE, UPDATE_MOVE)) {
+    recover_install();
+    return false;
+  }
+  clean_install();
+  return program[0] != 0;
 }
 static void relaunch(void) {
   char program[MAX_PATH];if (!GetModuleFileNameA(NULL, program, sizeof(program))) return;
@@ -350,8 +437,23 @@ void updater_startup(void) {
   char program[MAX_PATH], old[MAX_PATH + 8];
   // Left beside the program by updaters before the data-folder layout: removed, a staged update there is fetched again.
   if (GetModuleFileNameA(NULL, program, sizeof(program))) { snprintf(old, sizeof(old), "%s.old", program);DeleteFileA(old); }
+  if (GetFileAttributesA(UPDATE_COMPLETE) != INVALID_FILE_ATTRIBUTES) clean_install();
+  if (GetFileAttributesA(UPDATE_JOURNAL) != INVALID_FILE_ATTRIBUTES) {
+    if (!recover_install()) {
+      status.required = true;
+      set_phase(UPDATER_FAILED, "TEXT_UPDATE_ERROR_DISK");
+      return;
+    }
+    if (GetFileAttributesA(OLD_PROGRAMS "\\aborted.exe") != INVALID_FILE_ATTRIBUTES) { relaunch();ExitProcess(0); }
+  }
   remove_tree(OLD_PROGRAMS);remove_tree(LEGACY_STAGING);
-  if (GetFileAttributesA(STAGING "\\ready.txt") != INVALID_FILE_ATTRIBUTES && install_staged()) { relaunch();ExitProcess(0); }
+  if (GetFileAttributesA(UPDATE_COMPLETE) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesA(UPDATE_READY) != INVALID_FILE_ATTRIBUTES && install_staged()) { relaunch();ExitProcess(0); }
+  if (GetFileAttributesA(UPDATE_JOURNAL) != INVALID_FILE_ATTRIBUTES) {
+    status.required = true;
+    set_phase(UPDATER_FAILED, "TEXT_UPDATE_ERROR_DISK");
+    return;
+  }
   social_identity_server(origin, sizeof(origin));
   social_session identity={0};if(social_identity_debug_read(social_identity_debug_slot(),&identity)&&identity.token[0])snprintf(update_token,sizeof(update_token),"%s",identity.token);
   size_t length = strlen(origin);while (length && origin[length - 1] == '/') origin[--length] = 0;
@@ -365,7 +467,8 @@ void updater_status_get(updater_status* out) {
   EnterCriticalSection(&lock);*out = status;LeaveCriticalSection(&lock);
 }
 void updater_download(void) {
-  if (!started) return;
+  if (!started || GetFileAttributesA(UPDATE_JOURNAL) != INVALID_FILE_ATTRIBUTES ||
+      GetFileAttributesA(UPDATE_COMPLETE) != INVALID_FILE_ATTRIBUTES) return;
   EnterCriticalSection(&lock);bool available = status.phase == UPDATER_AVAILABLE || status.phase == UPDATER_FAILED;LeaveCriticalSection(&lock);
   if (!available) return;
   if(!files){stop_worker();set_phase(UPDATER_CHECKING,NULL);worker=CreateThread(NULL,0,check_worker,NULL,0,NULL);if(!worker)set_phase(UPDATER_FAILED,"TEXT_UPDATE_ERROR_NETWORK");return;}
@@ -380,7 +483,9 @@ void updater_finish(void) {
   if (!started) return;
   stop_worker();
   if (!restart_requested) return;
-  if (GetFileAttributesA(STAGING "\\ready.txt") != INVALID_FILE_ATTRIBUTES) install_staged();
+  if (GetFileAttributesA(UPDATE_COMPLETE) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesA(UPDATE_JOURNAL) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesA(UPDATE_READY) != INVALID_FILE_ATTRIBUTES) install_staged();
   relaunch();
 }
 

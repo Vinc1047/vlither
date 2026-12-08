@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/reserved_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-05
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - Included by social_ui.c: Top Scores, unclaimed accounts and the score details popup (score_info_popup).
+ */
 // A popup opened low (or far right) in the window, or grown taller once its data came: moved up (or left), near
 // where it was opened, until all of it is on the screen.
 static void popup_keep_visible(void) {
@@ -54,6 +63,8 @@ static void reserved_edit_popup(void) {
   // The names given so far and one empty box more (at least three boxes, at most SOCIAL_RESERVED_TRIGGERS).
   int filled = 0, shown = 3;
   for (int k = 0; k < SOCIAL_RESERVED_TRIGGERS; k++) if (reserved_edit_triggers[k][0] && k + 2 > shown) shown = k + 2;
+  // Developers get all of them at once (A4).
+  { const social_snapshot* sd = social_service_get(&service); const social_profile* me = social_get_profile(sd, sd->self_id); if (me && me->community_role >= 3) shown = SOCIAL_RESERVED_TRIGGERS; }
   if (shown > SOCIAL_RESERVED_TRIGGERS) shown = SOCIAL_RESERVED_TRIGGERS;
   for (int k = 0; k < shown; k++) {
     igPushID_Int(k); igSetNextItemWidth(-1);
@@ -317,7 +328,7 @@ static void identifiers_settings(const social_snapshot* d) {
   int used = d->self_identifier_count;
   // The accepted ones, then the ones waiting, each with its own button.
   for (int k = 0; k < d->self_identifier_count; k++) {
-    igPushID_Int(k); char shown[48]; snprintf(shown, sizeof(shown), "\xee\xa8\x90 %s", d->self_identifiers[k]); /* the icon font's check: the text font has no ✓ */
+    igPushID_Int(k); char shown[80]; snprintf(shown, sizeof(shown), "\xee\xa8\x90 %s%s%s", d->self_identifiers[k], d->self_identifier_exact & (1u << k) ? " \xc2\xb7 " : "", d->self_identifier_exact & (1u << k) ? LocalizeText("WEB_MATCH_ENTIRETY") : ""); /* the icon font's check: the text font has no ✓ */
     if (identifier_row(shown, LocalizeText("TEXT_IDENTIFIERS_CREDITED"), (ImVec4){.4f, 1, .5f, 1}, (ImVec4){.6f, .65f, .7f, 1}, LocalizeText("TEXT_IDENTIFIERS_REMOVE"))) run((social_command){.action = SOCIAL_REMOVE_IDENTIFIER, .code = d->self_identifiers[k]});
     igPopID();
   }
@@ -326,6 +337,11 @@ static void identifiers_settings(const social_snapshot* d) {
     used++; igPushID_Int((int)q->id);
     if (identifier_row(q->handle, LocalizeText("TEXT_IDENTIFIERS_WAITING"), (ImVec4){1, .72f, .3f, 1}, (ImVec4){.6f, .65f, .7f, 1}, LocalizeText("TEXT_CANCEL_19766ED6"))) run((social_command){.action = SOCIAL_REMOVE_IDENTIFIER, .code = q->handle});
     igPopID();
+  }
+  // Names a claim brought that did not fit a free slot (A3): kept for good, no button.
+  for (int k = 0; k < d->self_locked_count; k++) {
+    igTextColored((ImVec4){.75f, .8f, .85f, 1}, "%s", d->self_locked[k]); igSameLine(0, 10); igTextDisabled("%s", LocalizeText("TEXT_IDENTIFIERS_LOCKED"));
+    if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_IDENTIFIERS_LOCKED_TIP"));
   }
   if (used >= 3) { igTextDisabled("%s", LocalizeText("TEXT_IDENTIFIERS_FULL")); return; }
   const char* request = LocalizeText("TEXT_IDENTIFIERS_REQUEST"); ImVec2 room; igGetContentRegionAvail(&room);
@@ -396,6 +412,43 @@ static void identifier_requests_admin_of(const social_snapshot* d, social_reques
     char* typed = reason_for == r->id ? reason : ""; char local[128]; snprintf(local, sizeof(local), "%s", typed);
     igSetNextItemWidth(-1); if (igInputTextWithHint("##identifier_reason", LocalizeText("TEXT_HANDLE_DENY_REASON"), local, sizeof(local), 0, NULL, NULL)) { reason_for = r->id; snprintf(reason, sizeof(reason), "%s", local); }
     if (colored_action(LocalizeLabel("TEXT_ACCEPT_89713B9C"), true)) run((social_command){.action = SOCIAL_ACCEPT_REQUEST, .item_id = r->id});
+    if (type == SOCIAL_IDENTIFIER_REQUEST) {
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_IDENTIFIER_ACCEPT_PARTIAL_TIP"));
+      // Accept as exact (A2): only a snake of exactly that name counts (Match Entirety).
+      igSameLine(0, -1);
+      if (colored_action(LocalizeLabel("TEXT_IDENTIFIER_ACCEPT_EXACT"), true)) { ui_settings_mark_seen("IDENTIFIER_ACCEPT_EXACT"); run((social_command){.action = SOCIAL_ACCEPT_REQUEST, .item_id = r->id, .value = 1}); }
+      ImVec2 lo, hi; igGetItemRectMin(&lo); igGetItemRectMax(&hi);
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_IDENTIFIER_ACCEPT_EXACT_TIP"));
+      if (!ui_settings_seen("IDENTIFIER_ACCEPT_EXACT")) ui_settings_new_bubble_for(lo.x, lo.y - igGetTextLineHeight() * .9f, igGetTextLineHeight(), "IDENTIFIER_ACCEPT_EXACT");
+      // Edit: the admin fixes the name (".. b7" -> "b7") and/or sets Match Entirety, then accepts it (backend takes Code).
+      static char edit_name[MAX_NICKNAME_LEN + 1]; static bool edit_exact;
+      igSameLine(0, -1);
+      if (igButton(LocalizeLabel("TEXT_IDENTIFIER_EDIT"), (ImVec2){0, 0})) {
+        snprintf(edit_name, sizeof(edit_name), "%s", r->handle); edit_exact = false; igOpenPopup_Str("##identifier_edit", 0);
+      }
+      igGetItemRectMin(&lo); igGetItemRectMax(&hi);
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_IDENTIFIER_EDIT_TIP"));
+      if (!ui_settings_seen("IDENTIFIER_EDIT")) ui_settings_new_bubble_for(lo.x, lo.y - igGetTextLineHeight() * .9f, igGetTextLineHeight(), "IDENTIFIER_EDIT");
+      igSetNextWindowSize((ImVec2){360, 0}, ImGuiCond_Always);
+      if (igBeginPopup("##identifier_edit", 0)) {
+        popup_keep_visible();
+        igTextColored((ImVec4){.6f, .8f, 1, 1}, "%s", LocalizeText("TEXT_IDENTIFIER_EDIT_TITLE"));
+        igTextDisabled("@%s  +  %s", asking->handle, r->handle);
+        igSetNextItemWidth(-1); if (igIsWindowAppearing()) igSetKeyboardFocusHere(0);
+        igInputTextWithHint("##identifier_edit_name", LocalizeText("TEXT_IDENTIFIERS_HINT"), edit_name, sizeof(edit_name), 0, NULL, NULL);
+        if (igCheckbox(LocalizeLabel("TEXT_IDENTIFIER_EDIT_EXACT"), &edit_exact)) ui_settings_mark_seen("IDENTIFIER_EDIT");
+        if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_IDENTIFIER_EDIT_EXACT_TIP"));
+        char key[MAX_NICKNAME_LEN + 1]; identifier_key(edit_name, key, sizeof(key));
+        igSpacing(); igBeginDisabled(strlen(key) < 2);
+        if (colored_action(LocalizeLabel("TEXT_IDENTIFIER_EDIT_ACCEPT"), true)) {
+          ui_settings_mark_seen("IDENTIFIER_EDIT");
+          if (run((social_command){.action = SOCIAL_ACCEPT_REQUEST, .item_id = r->id, .value = edit_exact ? 1 : 0, .code = key})) igCloseCurrentPopup();
+        }
+        igEndDisabled(); igSameLine(0, -1);
+        if (igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"), (ImVec2){0, 0})) igCloseCurrentPopup();
+        igEndPopup();
+      }
+    }
     igSameLine(0, -1); bool has_reason = reason_for == r->id && reason[strspn(reason, " ")];
     igBeginDisabled(!has_reason);
     if (colored_action(LocalizeLabel("TEXT_DENY_05A2D733"), false) && run((social_command){.action = SOCIAL_REJECT_REQUEST, .item_id = r->id, .text = reason})) { reason[0] = 0; reason_for = 0; }
@@ -619,7 +672,8 @@ static bool multi_clan_plus(ImDrawList* draw, ImVec2 text, const char* tag, floa
   ImVec2 min = {text.x + lead.x, text.y}, max = {min.x + plus.x, min.y + igGetTextLineHeight()};
   if (max.x > clip_right) return false;
   ImVec2 mouse; igGetMousePos(&mouse);
-  bool hover = igIsWindowHovered(ImGuiHoveredFlags_ChildWindows) && mouse.x >= min.x - 2 && mouse.x <= max.x + 2 && mouse.y >= min.y && mouse.y <= max.y;
+  // the row's own button is active while clicked, which would block a plain window hover check
+  bool hover = igIsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && mouse.x >= min.x - 2 && mouse.x <= max.x + 2 && mouse.y >= min.y && mouse.y <= max.y;
   if (hover) ImDrawList_AddRectFilled(draw, (ImVec2){min.x - 2, min.y}, (ImVec2){max.x + 2, max.y}, 0x40ffb05a, 3, 0);
   ImDrawList_AddText_Vec2(draw, min, hover ? 0xffffd08a : 0xffffb05a, "[+]", NULL);
   if (hover) { igSetMouseCursor(ImGuiMouseCursor_Hand); igSetTooltip("%s", LocalizeText("TEXT_MULTI_CLAN_HINT")); }
@@ -1281,7 +1335,20 @@ static void live_score_play(const char* server) {
       if (!can_join && igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText("TEXT_JOIN_DISCONNECT_FROM_YOUR_CURRENT_GAME_FIRST_4375E6E3"));
       igPopID();
 }
-typedef struct score_tree_row { const char* name; int score; long long at; const score_flags* flags; bool timed, estimated; long long seconds; int dot; const char* live_server; const score_board_entry* entry; /* set: the score opens its window */ } score_tree_row;
+typedef struct score_tree_row { const char* name; int score; long long at; const score_flags* flags; bool timed, estimated; long long seconds; int dot; const char* live_server; const score_board_entry* entry; /* set: the score opens its window */ const char* nick; /* set: a Nickname column */ } score_tree_row;
+// A header over score_tree's columns that sorts (Total Scores' games, B3): set for one call, column -1 = server order.
+// Columns: 0 name, 1 length, 2 score, 3 time ago, 4 nickname; dir 1 high to low, -1 low to high.
+static struct { bool on; int column, dir; } score_tree_sort;
+static void score_tree_head(int index, const char* label, int column) {
+  igTableSetColumnIndex(index); igPushID_Int(column);
+  bool active = score_tree_sort.column == column; char text[96];
+  snprintf(text, sizeof(text), "%s%s", label, active ? (score_tree_sort.dir > 0 ? " \xe2\x96\xbc" : " \xe2\x96\xb2") : "");
+  if (active) igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){.45f, .72f, 1, 1});
+  if (igSelectable_Bool(text, active, 0, (ImVec2){0, 0})) { if (active) score_tree_sort.dir = -score_tree_sort.dir; else { score_tree_sort.column = column; score_tree_sort.dir = 1; } }
+  if (active) igPopStyleColor(1);
+  if (igIsItemHovered(0)) { igSetMouseCursor(ImGuiMouseCursor_Hand); igSetTooltip("%s", LocalizeText("TEXT_TOTAL_GAMES_SORT_TIP")); }
+  igPopID();
+}
 static void score_tree(const social_snapshot* d, const score_tree_row* rows, int count, float trunk, float from, social_id account, social_id reserved, bool links, bool chips, bool approve) {
   ImVec4 muted = {.65f, .7f, .75f, 1};
   ImDrawList* draw = igGetWindowDrawList(); ImU32 branch = 0x80a0a8b0; float line = igGetTextLineHeight();
@@ -1293,14 +1360,31 @@ static void score_tree(const social_snapshot* d, const score_tree_row* rows, int
   bool dots = false; for (int k = 0; k < count; k++) dots = dots || rows[k].dot;
   float dot_room = dots ? 14 : 0;
   bool live=false;for(int k=0;k<count;k++)live|=rows[k].live_server&&rows[k].live_server[0];
+  bool nicks=false;for(int k=0;k<count;k++)nicks|=rows[k].nick!=NULL;
   const social_profile* me = d && d->available ? social_get_profile(d, d->self_id) : NULL; approve = approve && me && me->community_role >= 3;
   igPushStyleVar_Vec2(ImGuiStyleVar_CellPadding, (ImVec2){10, 4});
   // The columns: the branch, the name, (the game's length,) the score, how long ago (, Approve).
-  int time_column = timed ? 2 : -1, score_column = timed ? 3 : 2, ago_column = score_column + 1, play_column = ago_column + 1, approve_column = play_column + (live?1:0);
-  if (igBeginTable("##score_tree", 4 + (approve ? 1 : 0) + (timed ? 1 : 0) + (live ? 1 : 0), ImGuiTableFlags_SizingFixedFit, (ImVec2){0, 0}, 0)) {
+  int time_column = timed ? 2 : -1, score_column = timed ? 3 : 2, ago_column = score_column + 1, nick_column = nicks ? ago_column + 1 : -1, play_column = ago_column + 1 + (nicks ? 1 : 0), approve_column = play_column + (live?1:0);
+  if (score_tree_sort.on) {
+    // the header labels need room too
+    const char* heads[3] = {"TEXT_TOTAL_GAMES_DURATION", "TEXT_TOP_SCORES_SCORE", "TEXT_TOTAL_GAMES_AGO"}; float* widths[3] = {&time_width, &score_width, &ago_width};
+    for (int h = 0; h < 3; h++) { ImVec2 size; igCalcTextSize(&size, LocalizeText(heads[h]), NULL, false, -1); *widths[h] = fmaxf(*widths[h], size.x + igGetFontSize()); }
+  }
+  if (igBeginTable("##score_tree", 4 + (approve ? 1 : 0) + (timed ? 1 : 0) + (live ? 1 : 0) + (nicks ? 1 : 0), ImGuiTableFlags_SizingFixedFit, (ImVec2){0, 0}, 0)) {
     igTableSetupColumn("##tree", ImGuiTableColumnFlags_WidthFixed, 44, 0); igTableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch, 1, 0);
     if (timed) igTableSetupColumn("##time", ImGuiTableColumnFlags_WidthFixed, time_width + 16, 0);
     igTableSetupColumn("##score", ImGuiTableColumnFlags_WidthFixed, score_width + 8 + dot_room, 0); igTableSetupColumn("##ago", ImGuiTableColumnFlags_WidthFixed, ago_width + 8, 0);
+    if (nicks) igTableSetupColumn("##nick", ImGuiTableColumnFlags_WidthStretch, .8f, 0);
+    if (score_tree_sort.on) {
+      igTableNextRow(0, 0);
+      score_tree_head(1, LocalizeText("TEXT_TOTAL_GAMES_IP"), 0);
+      if (timed) score_tree_head(time_column, LocalizeText("TEXT_TOTAL_GAMES_DURATION"), 1);
+      score_tree_head(score_column, LocalizeText("TEXT_TOP_SCORES_SCORE"), 2);
+      score_tree_head(ago_column, LocalizeText("TEXT_TOTAL_GAMES_AGO"), 3);
+      if (nicks) score_tree_head(nick_column, LocalizeText("TEXT_NICKNAME_D720F61C"), 4);
+      // the trunk starts under the header
+      ImVec2 below; igGetCursorScreenPos(&below); from = below.y;
+    }
     if (live) igTableSetupColumn("##play",ImGuiTableColumnFlags_WidthFixed,action_width(LocalizeText("TEXT_PLAY_86B9FB70")),0);
     if (approve) igTableSetupColumn("##approve", ImGuiTableColumnFlags_WidthFixed, action_width(LocalizeText("TEXT_FLAGS_APPROVE")), 0);
     for (int k = 0; k < count; k++) {
@@ -1333,6 +1417,7 @@ static void score_tree(const social_snapshot* d, const score_tree_row* rows, int
         else if (tier < 0) igTextUnformatted(score, NULL); else { ImVec4 c = achievement_tier_color(tier); ui_glow_text(score, (const float[3]){c.x, c.y, c.z}, social_env && social_env->usr->usrs.enhanced_visuals); }
         if (g->entry && g->entry->record[0] && score_info_hover(g->flags ? flag_red : tier < 0 ? (ImVec4){1, 1, 1, 1} : achievement_tier_color(tier))) show_score_info(g->entry, 0);}
       igTableSetColumnIndex(ago_column); {ImVec2 room, size; igGetContentRegionAvail(&room); igCalcTextSize(&size, ago[k], NULL, false, -1); igSetCursorPosX(igGetCursorPosX() + fmaxf(0, room.x - size.x)); igTextColored(g->flags ? flag_red : muted, "%s", ago[k]);}
+      if (nicks) { igTableSetColumnIndex(nick_column); igTextColored(g->flags ? flag_red : muted, "%s", g->nick && g->nick[0] ? g->nick : "-"); }
       if (live && g->live_server && g->live_server[0]) {igTableSetColumnIndex(play_column);live_score_play(g->live_server);}
       if (approve) { igTableSetColumnIndex(approve_column);
         if (g->flags && g->flags->record[0]) {
@@ -1377,7 +1462,7 @@ static bool clan_points_requested;
 static void clan_points_hover(const clan_board_entry* e) {
   if (!igIsItemHovered(0)) return;
   igSetMouseCursor(ImGuiMouseCursor_Hand);
-  igSetTooltip(LocalizeText("TEXT_CLAN_POINTS_TOOLTIP"), e->real_points, e->nerfed_points);
+  igSetTooltip(LocalizeText("TEXT_CLAN_POINTS_TOOLTIP_LOST"), e->real_points, e->nerfed_points, e->lost_points);
   if (igIsMouseClicked_Bool(0, false)) { clan_points_entry = *e; clan_points_requested = true; }
 }
 static void clan_points_popup(void) {
@@ -1394,9 +1479,11 @@ static void clan_points_popup(void) {
     snprintf(value, sizeof(value), "%d", e->points); flags_row(LocalizeText("TEXT_TOP_CLANS_POINTS"), value, flag_plain);
     snprintf(value, sizeof(value), "%d", e->real_points); flags_row(LocalizeText("TEXT_CLAN_REAL_POINTS"), value, flag_green);
     snprintf(value, sizeof(value), "%d", e->nerfed_points); flags_row(LocalizeText("TEXT_CLAN_NERFED_POINTS"), value, flag_orange);
+    // B9: Nerfed stays tiny (square root of the day's score), so what flagging cost is shown apart
+    snprintf(value, sizeof(value), "%d", e->lost_points); flags_row(LocalizeText("TEXT_CLAN_LOST_POINTS"), value, flag_red);
     igEndTable();
   }
-  igPushTextWrapPos(0); igTextDisabled("%s", LocalizeText("TEXT_CLAN_POINTS_SPLIT")); igPopTextWrapPos();
+  igPushTextWrapPos(0); igTextDisabled("%s", LocalizeText("TEXT_CLAN_POINTS_SPLIT2")); igPopTextWrapPos();
   igSeparatorText(LocalizeText("TEXT_CLAN_POINTS_HOW"));
   igPushTextWrapPos(0);
   const char* rules[4] = {"TEXT_CLAN_POINTS_RULE_DAY", "TEXT_CLAN_POINTS_RULE_MILESTONES", "TEXT_CLAN_POINTS_RULE_AVERAGE", "TEXT_CLAN_POINTS_RULE_FLAGS"};
@@ -1500,14 +1587,16 @@ static void profile_marks_rows(const social_snapshot* d, const char* id, social_
   for (int k = 0; k < 3; k++) {
     bool open = open_mark == marks[k] && open_account == account && open_reserved == reserved;
     const char* format = LocalizeText(labels[k]), *end = strstr(format, "%d"); if (!end) end = strstr(format, "%s"); if (!end) end = format + strlen(format); while (end > format && end[-1] == ' ') end--;
-    // The whole row opens the games (when there are any), the label underlined while hovered. Its 50k, 100k or
+    // The whole row opens the games, the label underlined while hovered (B5: also at 0, the counter can be behind
+    // the games kept; the larger of the two is shown once the list is here). Its 50k, 100k or
     // 300k in the tier's colour with the glow of the Saved Servers addresses: bronze, silver, diamond.
     igTableNextRow(0, 0); igTableSetColumnIndex(0);
     ImVec2 start; igGetCursorScreenPos(&start); float line = igGetTextLineHeight();
-    igPushID_Int(k); igBeginDisabled(!counts[k]);
+    int known = player_games_known(account, reserved, marks[k]), count = known > counts[k] ? known : counts[k];
+    igPushID_Int(k);
     // In an unclaimed account's popup too: a click must not close it.
     if (igSelectable_Bool("##games_over", open, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_NoAutoClosePopups, (ImVec2){0, line})) { open = !open; open_account = open ? account : 0; open_reserved = open ? reserved : 0; open_mark = open ? marks[k] : 0; }
-    bool hovered = counts[k] && igIsItemHovered(0); igEndDisabled(); igPopID();
+    bool hovered = igIsItemHovered(0); igPopID();
     if (hovered) igSetMouseCursor(ImGuiMouseCursor_Hand);
     igSetCursorScreenPos(start);
     {static const char* tiers[3] = {"50k", "100k", "300k"}; const char* mark = strstr(format, tiers[k]); if (mark && mark >= end) mark = NULL;
@@ -1517,7 +1606,7 @@ static void profile_marks_rows(const social_snapshot* d, const char* id, social_
      if (hovered) { ImVec2 label; igCalcTextSize(&label, format, end, false, -1); while (*format == ' ') { ImVec2 space; igCalcTextSize(&space, " ", NULL, false, -1); start.x += space.x; label.x -= space.x; format++; }
        ImDrawList_AddLine(igGetWindowDrawList(), (ImVec2){start.x, start.y + line}, (ImVec2){start.x + label.x, start.y + line}, igGetColorU32_Col(ImGuiCol_Text, 1), 1); }}
     igTableSetColumnIndex(1);
-    char value[32]; snprintf(value, sizeof(value), "%d", counts[k]); profile_value(value);
+    char value[32]; snprintf(value, sizeof(value), "%d", count); profile_value(value);
     if (!open) continue;
     igEndTable();
     const player_games* games = player_games_want(account, reserved, marks[k]);
@@ -1527,13 +1616,16 @@ static void profile_marks_rows(const social_snapshot* d, const char* id, social_
     else {
       score_tree_row rows[PLAYER_GAMES_MAX];
       for (int i = 0; i < games->count; i++) rows[i] = (score_tree_row){games->games[i].name, games->games[i].score, games->games[i].at, games->games[i].flagged ? &games->games[i].flags : NULL};
-      igPushID_Int(k); score_tree(d, rows, games->count, after.x + 14, after.y - 4, 0, 0, false, true, false); igPopID();
+      igPushID_Int(k); score_tree(d, rows, games->count, after.x + 14, after.y - 4, 0, 0, false, true, false);
+      // the last 10, Load More for 10 more
+      if (games->count < games->total && games->count < PLAYER_GAMES_MAX) { if (games->refreshing) centered_heading("...", (ImVec4){.65f, .7f, .75f, 1}); else if (load_more_button()) player_games_more(account, reserved, marks[k]); }
+      igPopID();
       char line[128]; snprintf(line, sizeof(line), LocalizeText(games->days?"TEXT_PROFILE_GAMES_KEPT":"TEXT_PERMANENT_GAMES_KEPT"), games->days); igPushTextWrapPos(0); igTextDisabled("%s", line); igPopTextWrapPos();
     }
     // Why the list can be shorter than the count: games played anonymously are counted, never listed; and the count
     // is of all time, the list of the days kept.
-    if (games->answered && games->count + games->private_count < counts[k]) {
-      char line[200]; snprintf(line, sizeof(line), LocalizeText(games->days?"TEXT_PROFILE_GAMES_WHY":"TEXT_PERMANENT_GAMES_WHY"), counts[k] - games->count, games->private_count, games->days);
+    if (games->answered && games->total + games->private_count < count) {
+      char line[200]; snprintf(line, sizeof(line), LocalizeText(games->days?"TEXT_PROFILE_GAMES_WHY":"TEXT_PERMANENT_GAMES_WHY"), count - games->total, games->private_count, games->days);
       igPushTextWrapPos(0); igTextDisabled("%s", line); igPopTextWrapPos();
     } else if (games->answered && games->private_count) {
       char line[160]; snprintf(line, sizeof(line), LocalizeText("TEXT_PROFILE_GAMES_PRIVATE"), games->private_count);
@@ -1552,6 +1644,20 @@ static bool top_score_remove_asked;
 // The player whose games are open under their row on Total Score or Game Time (their entry's key), "" for none.
 static char top_score_open[40];
 static void top_score_toggle(const score_board_entry* e) { if (!strcmp(top_score_open, e->key)) top_score_open[0] = 0; else snprintf(top_score_open, sizeof(top_score_open), "%s", e->key); }
+// Sorts score_tree rows by a score_tree_sort column (text columns compare case-insensitively).
+static int tree_sort_column, tree_sort_dir;
+static int tree_row_compare(const void* a, const void* b) {
+  const score_tree_row* x = a; const score_tree_row* y = b; long long u = 0, v = 0;
+  switch (tree_sort_column) {
+    case 0: { int c = strcasecmp(x->name ? x->name : "", y->name ? y->name : ""); return c * tree_sort_dir; }
+    case 4: { int c = strcasecmp(x->nick ? x->nick : "", y->nick ? y->nick : ""); return c * tree_sort_dir; }
+    case 1: u = x->seconds; v = y->seconds; break;
+    case 2: u = x->score; v = y->score; break;
+    default: u = -x->at; v = -y->at; break; // time ago: high = oldest
+  }
+  return (u < v ? 1 : u > v ? -1 : 0) * tree_sort_dir;
+}
+static void qsort_r_rows(score_tree_row* rows, int count, int column, int dir) { tree_sort_column = column; tree_sort_dir = dir; qsort(rows, count, sizeof(*rows), tree_row_compare); }
 // Under an opened player's row: their games of the board's period as branches of a tree, fifty at a time.
 static void top_score_games(tenv* env, const social_snapshot* d, const score_board_entry* e, int period, int region) {
   igTableNextRow(0, 0); igTableSetColumnIndex(1);
@@ -1560,13 +1666,19 @@ static void top_score_games(tenv* env, const social_snapshot* d, const score_boa
   if (strcmp(g->key, e->key) || !g->answered) { igTextColored(muted, "%s", LocalizeText("TEXT_UPDATING_0A4E0B71")); return; }
   if (!g->count) { igTextColored(muted, "%s", LocalizeText("TEXT_TOP_SCORES_EMPTY")); return; }
   static char labels[SCORE_GAMES_MAX][96]; static score_tree_row rows[SCORE_GAMES_MAX];
+  // B3: IP | Duration | Score | Time Ago | Nickname, sortable; the nickname is what they played as unless their
+  // privacy keeps the display name (the backend leaves playedAs out then).
+  static int sort_column = -1, sort_dir = 1;
   for (int k = 0; k < g->count; k++) {
     const score_board_entry* x = &g->entries[k];
     snprintf(labels[k], sizeof(labels[k]), "%s", x->server);
-    rows[k] = (score_tree_row){labels[k], x->score, x->at, x->botted || x->flags.bot_unsure || x->rivalless || x->flags.ai_controlled ? &x->flags : NULL, true, x->estimated, x->seconds, 0, x->live&&x->server[0]?x->server:NULL, x};
+    rows[k] = (score_tree_row){labels[k], x->score, x->at, x->botted || x->flags.bot_unsure || x->rivalless || x->flags.ai_controlled ? &x->flags : NULL, true, x->estimated, x->seconds, 0, x->live&&x->server[0]?x->server:NULL, x, x->played_as[0] ? x->played_as : x->name};
   }
+  if (sort_column >= 0) qsort_r_rows(rows, g->count, sort_column, sort_dir);
   ImVec2 at; igGetCursorScreenPos(&at);
+  score_tree_sort.on = true; score_tree_sort.column = sort_column; score_tree_sort.dir = sort_dir;
   score_tree(d, rows, g->count, at.x + 6, at.y, 0, 0, false, true, true);
+  sort_column = score_tree_sort.column; sort_dir = score_tree_sort.dir; score_tree_sort.on = false;
   if (g->count < g->total && g->count + 50 <= SCORE_GAMES_MAX) {
     char more[64]; snprintf(more, sizeof(more), "%s##top_score_games_more", g->refreshing ? LocalizeText("TEXT_UPDATING_0A4E0B71") : LocalizeText("TEXT_TOP_SCORES_LOAD_MORE"));
     if (igButton(more, (ImVec2){0, 0}) && !g->refreshing) score_games_poll(env, e->key, period, region, true);
@@ -1746,6 +1858,15 @@ static void score_info_popup(const social_snapshot* d, long long now) {
     if (e->played_as[0] && !e->anonymous) { SCORE_INFO_ROW("TEXT_PLAYED_AS") igTextUnformatted(e->played_as, NULL); }
     SCORE_INFO_ROW("TEXT_TOP_SCORES_SERVER") igTextUnformatted(e->server[0] ? e->server : "-", NULL);
     if (e->region > 0) { SCORE_INFO_ROW("WEB_064") igTextUnformatted(ui_social_region_label(e->region), NULL); }
+    // Game Client (backend game_client.go). One its player hides is asked for by admins and that player, in orange.
+    {static const char* const clients[] = {NULL, "TEXT_GAME_CLIENT_PC", "TEXT_GAME_CLIENT_MOBILE", "TEXT_GAME_CLIENT_EXTENSION", "TEXT_GAME_CLIENT_THIRD_PARTY", "TEXT_GAME_CLIENT_VLITHER"};
+     const social_profile* viewer = d->available ? social_get_profile(d, d->self_id) : NULL;
+     if (e->client > 0 && e->client <= 5) { SCORE_INFO_ROW("TEXT_GAME_CLIENT") igTextUnformatted(LocalizeText(clients[e->client]), NULL); }
+     else if (e->client_hidden && e->record[0] && viewer && (viewer->community_role >= 2 || e->account == d->self_id)) {
+       const score_client* c = score_client_want(e->record, service.session.token);
+       SCORE_INFO_ROW("TEXT_GAME_CLIENT") igTextColored((ImVec4){1, .62f, .2f, 1}, "%s", c->client > 0 && c->client <= 5 ? LocalizeText(clients[c->client]) : c->answered ? "-" : "...");
+       if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_GAME_CLIENT_HIDDEN_TIP"));
+     }}
     SCORE_INFO_ROW("TEXT_TOP_SCORES_WHEN")
     if (e->live) igTextColored((ImVec4){.35f, .9f, .45f, 1}, "%s", LocalizeText("TEXT_TOP_SCORES_ACTIVE_NOW"));
     else { char when[64], ago[48]; date_text((time_t) e->at, when, sizeof(when)); long long seconds = now - e->at; if (seconds < 0) seconds = 0;
@@ -2092,7 +2213,9 @@ static bool clan_list_requested;
 static ImVec4 clan_contribution_color(float percent,float median){float ratio=median>0?percent/median:1;return ratio>=1?(ImVec4){.35f,.9f,.45f,1}:ratio>=.5f?(ImVec4){1,.86f,.25f,1}:ratio>=1.f/3?(ImVec4){1,.6f,.2f,1}:(ImVec4){1,.3f,.3f,1};}
 static int float_order(const void* a,const void* b){float x=*(const float*)a,y=*(const float*)b;return (x>y)-(x<y);}
 static ImVec4 clan_score_color(long long score){return score>2000000?(ImVec4){.4f,.82f,1,1}:score>1000000?(ImVec4){1,.82f,.3f,1}:score>500000?(ImVec4){.78f,.81f,.85f,1}:score>100000?(ImVec4){.8f,.5f,.3f,1}:(ImVec4){.9f,.93f,.96f,1};}
-static void clan_dotted_number(long long value,char* out,size_t size){char digits[32];snprintf(digits,sizeof(digits),"%lld",value);size_t n=strlen(digits),used=0;for(size_t i=0;i<n&&used+1<size;i++){out[used++]=digits[i];if(digits[i]!='-'&&i+1<n&&(n-i-1)%3==0&&used+1<size)out[used++]='.';}if(size)out[used]=0;}
+// One game's score: bronze 50k, silver 100k, gold 200k, diamond 300k (the website's scoreGlow).
+static ImVec4 milestone_score_color(long long score){return score>=300000?achievement_tier_color(3):score>=200000?achievement_tier_color(2):score>=100000?achievement_tier_color(1):score>=50000?achievement_tier_color(0):(ImVec4){.9f,.93f,.96f,1};}
+static void clan_dotted_number(long long value,char* out,size_t size){ui_dotted(value,out,size);}
 static bool clan_period_buttons(int* period){const char* keys[4]={"TEXT_CLAN_PERIOD_TODAY","TEXT_CLAN_PERIOD_WEEK","TEXT_CLAN_PERIOD_MONTH","TEXT_CLAN_PERIOD_ALL"};int values[4]={0,1,2,CLAN_BOARD_ALL_TIME};float width=igGetStyle()->ItemSpacing.x*3;for(int i=0;i<4;i++)width+=action_width(LocalizeText(keys[i]));ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-width)*.5f));bool changed=false;for(int i=0;i<4;i++){if(i)igSameLine(0,-1);bool active=*period==values[i];if(active)igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.25f,.35f,.45f,1});if(igButton(LocalizeLabel(keys[i]),(ImVec2){0,0})){*period=values[i];changed=true;}if(active)igPopStyleColor(1);if(i==3&&igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_CLAN_ALL_RETAINED"));}return changed;}
 // A developer's removal of a tracked player, asked once more: the player, the clan and the name shown.
 static char remove_player[64],remove_clan[12],remove_name[40];static bool remove_asked;
@@ -2318,7 +2441,7 @@ static void clan_top_clans_section(const social_snapshot* d, const char* key) {
     char values[6][32]; clan_dotted_number(e ? e->today_score : 0, values[0], sizeof(values[0]));
     clan_dotted_number(e ? e->points : 0, values[1], sizeof(values[1])); clan_dotted_number(e ? e->players : 0, values[2], sizeof(values[2]));
     snprintf(values[3], 32, "%d", e ? e->score_50k : 0); snprintf(values[4], 32, "%d", e ? e->score_100k : 0); snprintf(values[5], 32, "%d", e ? e->score_300k : 0);
-    ImVec4 colors[6] = {clan_score_color(e ? e->today_score : 0), ink, ink, {.8f, .5f, .3f, 1}, {.78f, .81f, .85f, 1}, {.4f, .82f, 1, 1}};
+    ImVec4 colors[6] = {clan_score_color(e ? e->today_score : 0), ink, ink, achievement_tier_color(0), achievement_tier_color(1), achievement_tier_color(3)};
     ImWchar icons[6] = {0xe99e, 0xe99e, 0xe971, 0, 0, 0};
     clan_tile_grid g = clan_tile_grid_begin(6, igGetFontSize() * 7.5f, clan_tile_height(false));
     for (int k = 0; k < 6; k++) {
@@ -2359,21 +2482,25 @@ static void clan_milestone_list(const social_snapshot* d,const char* id,const ch
    const clan_player* p=&list->list[i];bool open=!strcmp(expanded,p->key);igPushID_Str(p->key);
    const social_profile* profile=p->account?social_get_profile(d,p->account):NULL;
    const char* shown=p->reserved&&p->reserved_name[0]?p->reserved_name:profile?profile->name:p->name;
-   igPushStyleVar_Vec2(ImGuiStyleVar_CellPadding,(ImVec2){10,7});
-   if(igBeginTable("##milestone_player",3,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_PadOuterX,(ImVec2){0,0},0)){
-    igTableSetupColumn("##expand",ImGuiTableColumnFlags_WidthFixed,igGetFrameHeight(),0);igTableSetupColumn("##player",ImGuiTableColumnFlags_WidthStretch,1,0);igTableSetupColumn("##summary",ImGuiTableColumnFlags_WidthFixed,igGetFontSize()*11,0);
-    igTableNextRow(0,igGetTextLineHeight()*2+14);igTableSetBgColor(ImGuiTableBgTarget_RowBg0,(i&1)?0x0cffffff:0x13000000,-1);igTableSetColumnIndex(0);
-    igBeginDisabled(p->other);if(igSmallButton(open?"-##expand":"+##expand")){snprintf(expanded,sizeof(expanded),"%s",open?"":p->key);open=!open;}igEndDisabled();
-    igTableSetColumnIndex(1);
-    if(igSelectable_Bool(shown,false,0,(ImVec2){0,igGetTextLineHeight()})&&!p->other){
-     if(p->account){social_open=true;open_profile(p->account);}
-     else{memset(&unclaimed_entry,0,sizeof(unclaimed_entry));unclaimed_entry.reserved=p->reserved;snprintf(unclaimed_entry.name,sizeof(unclaimed_entry.name),"%s",p->name);unclaimed_requested=true;}
-    }
-    if(igIsItemHovered(0))igSetMouseCursor(ImGuiMouseCursor_Hand);
-    if(p->account&&p->handle[0])igTextDisabled("@%s",p->handle);else igTextDisabled("%s",LocalizeText(p->reserved?"TEXT_TOP_SCORES_UNCLAIMED":"TEXT_TOP_SCORES_UNREGISTERED"));
-    igTableSetColumnIndex(2);igText(LocalizeText("TEXT_CLAN_MILESTONE_COUNT"),p->games);char best[32];clan_dotted_number(p->best,best,sizeof(best));igTextColored(clan_score_color(p->best),"%s",best);igEndTable();
+   // B8: each player as a profile card (as the tracked players are), the count, best and +/- on its right
+   social_profile icon={0};if(profile)icon=*profile;
+   snprintf(icon.name,sizeof(icon.name),"%s",shown);if(!profile)snprintf(icon.handle,sizeof(icon.handle),"%s",p->account&&p->handle[0]?p->handle:"unknown-user");
+   char count[64],best[32];snprintf(count,sizeof(count),LocalizeText("TEXT_CLAN_MILESTONE_COUNT"),p->games);clan_dotted_number(p->best,best,sizeof(best));
+   const char* subtitle=p->account?NULL:LocalizeText(p->reserved?"TEXT_TOP_SCORES_UNCLAIMED":"TEXT_TOP_SCORES_UNREGISTERED");
+   ImVec2 start,room,after,count_size,best_size;igGetCursorScreenPos(&start);igGetContentRegionAvail(&room);igCalcTextSize(&count_size,count,NULL,false,-1);igCalcTextSize(&best_size,best,NULL,false,-1);
+   float controls=fmaxf(count_size.x,best_size.x)+igGetFrameHeight()+28;member_controls_width=controls;member_card_name=shown;member_card_unknown_avatar=!profile;
+   bool card_clicked=user_card_base(d,&icon,subtitle,NULL,0);
+   member_controls_width=0;member_card_name=NULL;member_card_unknown_avatar=false;igGetCursorScreenPos(&after);
+   if(card_clicked&&!p->other){
+    if(p->account){social_open=true;open_profile(p->account);}
+    else{memset(&unclaimed_entry,0,sizeof(unclaimed_entry));unclaimed_entry.reserved=p->reserved;snprintf(unclaimed_entry.name,sizeof(unclaimed_entry.name),"%s",p->name);unclaimed_requested=true;}
    }
-   igPopStyleVar(1);
+   {float h=fmaxf(54,igGetFontSize()*2+18),x=start.x+room.x-controls,line=igGetTextLineHeight();
+    igSetCursorScreenPos((ImVec2){x,start.y+(h-line*2)*.5f});igTextUnformatted(count,NULL);
+    igSetCursorScreenPos((ImVec2){x,start.y+(h-line*2)*.5f+line});igTextColored(milestone_score_color(p->best),"%s",best);
+    igSetCursorScreenPos((ImVec2){start.x+room.x-igGetFrameHeight()-6,start.y+(h-igGetFrameHeight())*.5f});
+    igBeginDisabled(p->other);if(igSmallButton(open?"-##expand":"+##expand")){snprintf(expanded,sizeof(expanded),"%s",open?"":p->key);open=!open;}igEndDisabled();}
+   igSetCursorScreenPos(after);igDummy((ImVec2){0,0});
    if(open){
     const clan_contributions* detail=clan_milestone_games_want(list,p->key,mark);
     if(!detail->answered)centered_heading(LocalizeText("TEXT_UPDATING_0A4E0B71"),muted);
@@ -2568,7 +2695,7 @@ void ui_social_top_clans(tenv* env) {
   if (region < 0) { int own = d->available ? region_of_self(d) : 0; region = own > 0 && own < SOCIAL_REGIONS ? own : 0; }
   const social_profile* me = d->available ? social_get_profile(d, d->self_id) : NULL; bool admin = me && me->community_role >= 2;
   // Classic / Leagues (clan_leagues_ui.inc): the switch shows while the leagues are open to this player.
-  if (clan_leagues_switch()) { clan_leagues_view(d, &region); return; }
+  if (clan_leagues_switch()) { clan_leagues_view(d, &region); clan_info_popup(d, period, region, day); return; }
   // The period's buttons, the calendar and the globe, as on Top Scores; the admins' Add on the right.
   {const char* periods[4] = {LocalizeText("TEXT_TOP_SCORES_DAY"), LocalizeText("TEXT_TOP_SCORES_WEEK"), LocalizeText("TEXT_TOP_SCORES_MONTH"),LocalizeText("TEXT_TOP_CLANS_ALL_TIME")};
    char calendar[64];

@@ -1,3 +1,9 @@
+/*
+ * File:   app/src/localization.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ */
 #include "localization.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +16,7 @@
 #endif
 #define MAX_LANGUAGES 64
 // More than default.lang has lines: a text past the last place is not loaded, and its ID is shown instead.
-#define MAX_TEXTS 9216
+#define MAX_TEXTS 10240
 #define TEXT_SIZE 2048
 typedef struct locale_text {char id[96],english[TEXT_SIZE],translated[TEXT_SIZE],label[TEXT_SIZE+100];bool present;} locale_text;
 static locale_text texts[MAX_TEXTS];

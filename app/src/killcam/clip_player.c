@@ -1,4 +1,14 @@
+/*
+ * File:   app/src/killcam/clip_player.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - the clip player and editor; a saved edit belongs to the account signed in (killcam_clip_owner_set)
+ */
 #include "clip_player.h"
+#include "killcam.h"
 #include "../ui/social_ui.h"
 
 #include <math.h>
@@ -570,15 +580,16 @@ static void save_start(int format, const wchar_t* chosen) {
   if (chosen) wcsncpy(job->chosen, chosen, 1023);
   bool available=format!=SAVE_CLIP;
   for (int attempt = 1; attempt < 200 && format == SAVE_CLIP; attempt++) {
-    if (attempt > 1) snprintf(job->target, sizeof(job->target), "clips/%s-edit%d.avi", base, attempt);
-    else snprintf(job->target, sizeof(job->target), "clips/%s-edit.avi", base);
+    if (attempt > 1) snprintf(job->target, sizeof(job->target), CLIP_FOLDER "/%s-edit%d.avi", base, attempt);
+    else snprintf(job->target, sizeof(job->target), CLIP_FOLDER "/%s-edit.avi", base);
     FILE* taken = fopen(job->target, "rb");
     if (!taken){available=true;break;}
     fclose(taken);
   }
   if(!available){free(job);return;}
+  if (format == SAVE_CLIP) killcam_clip_owner_set(job->target);
   // Not a clip's name, so that the list of clips never shows it while it is being written.
-  if (format == SAVE_AVI) snprintf(job->target, sizeof(job->target), "clips/converting.tmp");
+  if (format == SAVE_AVI) snprintf(job->target, sizeof(job->target), CLIP_FOLDER "/converting.tmp");
   snprintf(job->source, sizeof(job->source), "%s", player.path);
   job->info = player.info;
   job->info.offsets = malloc(player.info.count * sizeof(uint32_t));

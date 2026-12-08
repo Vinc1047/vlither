@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/pepe_run.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - The save goes to the account only when the wallet differs from the account's copy (B11).
+ */
 #include "pepe_run.h"
 #include <math.h>
 #include <stdio.h>
@@ -384,6 +393,8 @@ static float rnd(void) { run.seed = run.seed * 1664525u + 1013904223u; return (r
 
 static void (*sync_push)(const char* json, long long rev);
 static float sync_wait;
+// what the account holds as far as we know: a wallet that matches it is not sent again
+static char synced[2048];
 static void save(void) {
   FILE* f = fopen(SAVE_FILE, "w");
   if (!f) return;
@@ -500,7 +511,11 @@ void pepe_run_sync_received(const char* json, long long rev, unsigned account) {
     memset(&wallet, 0, sizeof(wallet)); wallet.accessory = -1; wallet.rides = 1; wallet.pet = -1;
     wallet_from_json(json);
     wallet.shop_seen |= seen; wallet.rev = rev;
-  } else if (rev < wallet.rev || fresh) wallet.dirty = true, sync_wait = 1e9f;
+    wallet_json(synced, sizeof(synced));
+  } else {
+    snprintf(synced, sizeof(synced), "%s", json && rev > 0 ? json : "");
+    if (rev < wallet.rev || fresh) wallet.dirty = true, sync_wait = 1e9f;
+  }
   wallet.account = account;
   save();
 }
@@ -537,7 +552,7 @@ static void daily_refresh(void) {
     wallet.daily.kind[i] = kind; wallet.daily.tier[i] = kind == CH_ESCAPE || kind == CH_PLANETS ? 0 : (int)((seed >> 8) % 3);
     wallet.daily.progress[i] = 0; wallet.daily.done[i] = 0;
   }
-  wallet_changed();
+  // no wallet_changed(): the roll comes from the day alone, so a new day with no play sends nothing
 }
 static int challenge_target(int i) { int k = wallet.daily.kind[i]; return challenge_base[k] * (1 + wallet.daily.tier[i]); }
 static int challenge_reward(int i) { return 50 * (1 + wallet.daily.tier[i]) + (wallet.daily.kind[i] == CH_ESCAPE ? 50 : 0); }
@@ -2034,7 +2049,9 @@ void pepe_run_frame_from(tenv* env, ImVec2 min, ImVec2 max, float origin_x) {
   sync_wait += igGetIO_Nil()->DeltaTime;
   if (sync_push && wallet.account && wallet.dirty && (sync_wait > 12 || run.state != ST_RUN)) {
     char json[2048]; wallet_json(json, sizeof(json));
-    sync_push(json, wallet.rev); wallet.dirty = false; sync_wait = 0;
+    // B11: only a wallet that changed since the account's copy is a save; a played run always changes stats
+    if (strcmp(json, synced)) { sync_push(json, wallet.rev); snprintf(synced, sizeof(synced), "%s", json); }
+    wallet.dirty = false; sync_wait = 0;
   }
 
   if (run.state == ST_RUN && dt > 0) {

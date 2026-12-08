@@ -45,9 +45,14 @@ void tinput(tenv* env) {
   user_settings* usrs = &usr->usrs;
 
   if (twindow_closed(env->wnd)) {
-    if (game_showcase_active()) game_showcase_exit(env);
-    env->config.running = false;
-    save_user_settings(usrs);
+    static bool closed;
+    if (!closed) {
+      closed = true;
+      if (game_showcase_active()) game_showcase_exit(env);
+      save_user_settings(usrs);
+    }
+    // Synced lists changed since the last send: a moment for them to reach the server.
+    if (!ui_social_closing()) env->config.running = false;
   }
   if (!game_showcase_active() && tkeyboard_key_pressed(env->kb, GLFW_KEY_F11)) {
     twindow_toggle_fullscreen(env->wnd);
@@ -295,10 +300,18 @@ static void menu_frame_cap(tenv* env) {
   }
   last = glfwGetTimerValue();
 }
+static double frame_clock(void) {
+  // Gameplay resets glfwGetTime when a match starts. Keep the performance samples continuous.
+  return (double)glfwGetTimerValue() / (double)glfwGetTimerFrequency();
+}
+
 void trender(tenv* env) {
-  double frame_started = glfwGetTime();
+  double frame_started = frame_clock();
+#ifdef __ANDROID__
+  double frame_elapsed = frame_started - frame_previous_start;
+#endif
   {static int startup_frames;if(startup_frames<2){startup_frames++;startup_step(startup_frames==1?"first frame starts":"first frame shown");}}
-  settings_benchmark_frame(env,frame_started);
+  settings_benchmark_frame(env,glfwGetTime());
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
   if (frame_ended > 0) {
@@ -328,9 +341,9 @@ void trender(tenv* env) {
     if (frame_readout_shown) {
       FILE* log = fopen("app/res/user/perf_readout.txt", "a");
       if (log) {
-        fprintf(log, "%s window %dx%d scene %dx%d vsync %d copy %d | frame %.3f ms (%.0f FPS) = build %.3f wait %.3f draw %.3f present %.3f events %.3f rest %.3f | wait = fence %.3f acquire %.3f, present = submit %.3f show %.3f | snake parts %d | frames %d shortest %.3f longest %.3f late %d | playing %d | spread %d %d %d %d %d | present %d raw time %d\n",
+        fprintf(log, "%s window %dx%d scene %dx%d vsync %d copy %d direct %d | frame %.3f ms (%.0f FPS) = build %.3f wait %.3f draw %.3f present %.3f events %.3f rest %.3f | wait = fence %.3f acquire %.3f, present = submit %.3f show %.3f | snake parts %d | frames %d shortest %.3f longest %.3f late %d | playing %d | spread %d %d %d %d %d | present %d raw time %d\n",
                 env->config.fullscreen ? "fullscreen" : "windowed", ctx->size[0], ctx->size[1], usr->r ? usr->r->size[0] : 0, usr->r ? usr->r->size[1] : 0,
-                (int)env->config.vsync, (int)(vlither_window_copy && renderer_window_copy_supported(ctx)), frame_whole, 1000 / frame_whole, frame_cost[0], frame_cost[1], frame_cost[2], frame_cost[3], frame_cost[4], frame_cost[5],
+                (int)env->config.vsync, (int)(vlither_window_copy && renderer_window_copy_supported(ctx)), (int)(usr->r && usr->r->scene_direct), frame_whole, 1000 / frame_whole, frame_cost[0], frame_cost[1], frame_cost[2], frame_cost[3], frame_cost[4], frame_cost[5],
                 frame_cost[6], frame_cost[7], frame_cost[8], frame_cost[9],
                 usr->r && usr->r->bpr ? usr->r->bpr->num_instances : 0,
                 frame_window_count, frame_shortest_shown, frame_longest_shown, frame_late_shown,
@@ -536,18 +549,25 @@ void trender(tenv* env) {
   // A running tour (ui/tour.c), over everything.
   tour_frame_end(usr->imgui_data.regular_font[usr->usrs.ui_font_size], usr->imgui_data.regular_font_bold[usr->usrs.ui_font_size]);
   igGetIO_Nil()->MouseDrawCursor=false;
+#ifndef __ANDROID__
   if(igGetMouseCursor()==ImGuiMouseCursor_NotAllowed)glfwSetInputMode(env->wnd->handle,GLFW_CURSOR,GLFW_CURSOR_HIDDEN);
   if(igGetMouseCursor()==ImGuiMouseCursor_NotAllowed){ImVec2 mouse;igGetMousePos(&mouse);float radius=fminf(12,fmaxf(8,usr->usrs.cursor_size*.2f));ImVec2 center={mouse.x+radius,mouse.y+radius};ImU32 color=igColorConvertFloat4ToU32(vlither_disabled_cursor_red?(ImVec4){1,.25f,.25f,1}:(ImVec4){.65f,.65f,.65f,1});ImDrawList* draw=igGetForegroundDrawList_ViewportPtr(igGetMainViewport());ImDrawList_AddCircle(draw,center,radius,color,32,2);float diagonal=radius*.7f;ImDrawList_AddLine(draw,(ImVec2){center.x-diagonal,center.y+diagonal},(ImVec2){center.x+diagonal,center.y-diagonal},color,2);}
+#endif
 
   // The Streamers window's player: hidden and stopped once nothing shows it.
   leave_profile_stage("F9 readout / cursor",stage_at);stage_at=mg_millis();
   stream_player_frame();
   leave_profile_stage("stream player",stage_at);stage_at=mg_millis();
+#ifndef __ANDROID__
+  bool fps_probe = settings_fps_prepare(env, frame_clock(),
+      !game_showcase_active() && !ui_game_layout_editor_active());
+#endif
+  ui_social_closing_draw();
   igRender();
   leave_profile_stage("UI render",stage_at);
-  double built = glfwGetTime();
+  double built = frame_clock();
   uint64_t gpu_at=mg_millis();bool begun = tcontext_begin(ctx, early_fence);leave_profile_stage("GPU fence / acquire",gpu_at);
-  double waited = glfwGetTime();gpu_at=mg_millis();
+  double waited = frame_clock();gpu_at=mg_millis();
   if (begun) {
     vec4 background={0.086f,0.109f,0.133f,1};
     if(usr->usrs.custom_menu_background&&(gdata->curr_screen!=PLAYING||gdata->conn!=CONNECTED))for(int i=0;i<3;i++)background[i]=usr->usrs.menu_background[i];
@@ -557,9 +577,17 @@ void trender(tenv* env) {
     settings_benchmark_gpu_begin(env);
     // Nothing in the scene (the menus): the window is just cleared to its colour, see renderer.h.
     bool draw_scene = usr->r->scene_shown || private_skin, direct = usr->r->scene_direct;
+#ifndef __ANDROID__
+    if (fps_probe) {
+      usr->r->scene_was_empty = true;
+      settings_fps_render(env, background);
+    } else
+#endif
+    {
     usr->r->scene_was_empty = renderer_scene_empty(usr->r);
     if((draw_scene&&!direct)||usr->r->scene_image_wanted)renderer_render(usr->r, ctx, background);
     else if(direct)renderer_direct_prepare(usr->r, ctx);
+    }
     settings_benchmark_gpu_end(env);
     // old render method: the window was always cleared, and the scene drawn on it by the
     // interface as a blended picture (ui_viewport).
@@ -582,6 +610,9 @@ void trender(tenv* env) {
     // Record Laser off, a recorded game draws that one after the recorder's copy.
     bool crosshair=igGetMouseCursor()!=ImGuiMouseCursor_NotAllowed,late_crosshair=killcam_keeps_out_crosshair();
     float laser_from[2],laser_to[2],laser_thickness;unsigned laser_color;bool laser=ui_overlay_take_laser(laser_from,laser_to,&laser_color,&laser_thickness);
+#ifdef __ANDROID__
+    if (igIsPopupOpen_Str(NULL, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) crosshair = laser = false;
+#endif
     if(crosshair&&!late_crosshair)renderer_render_cursor(usr->r, ctx);
     // So do the recording controls and the LIVE mark, which are never part of a recording.
     if(laser)imgui_late_line(laser_from,laser_to,laser_color,laser_thickness);
@@ -615,14 +646,14 @@ void trender(tenv* env) {
     }
     if(late_ui)imgui_render_late(ctx->frames[ctx->current_frame].cmd);
     if(crosshair&&late_crosshair)renderer_render_cursor(usr->r, ctx);
-    double drawn = glfwGetTime();
+    double drawn = frame_clock();
     tcontext_end(ctx);
 #ifdef _WIN32
     motion_set_display_step(vsync_motion_step_ms(env, true));
 #endif
     leave_profile_stage("GPU draw / present",gpu_at);
     double early_wait = early_fence ? ctx->fence_seconds : 0;
-    const double stages[4] = {built - frame_started - early_wait, waited - built + early_wait, drawn - waited, glfwGetTime() - drawn};
+    const double stages[4] = {built - frame_started - early_wait, waited - built + early_wait, drawn - waited, frame_clock() - drawn};
     for (int i = 0; i < 4; i++) frame_sum[i] += stages[i];
     // The blocking calls inside "wait" and "present", as the log splits them.
     frame_sum[6] += ctx->fence_seconds;
@@ -633,8 +664,14 @@ void trender(tenv* env) {
 #ifdef _WIN32
   if (!begun) motion_set_display_step(vsync_motion_step_ms(env, false));
 #endif
+#ifdef __ANDROID__
+  bool playing = begun && !game_showcase_active() && !settings_benchmark_active() &&
+                 gdata->curr_screen == PLAYING &&
+                 (gdata->conn == CONNECTED || game_singleplayer_active());
+  ui_viewport_sample_gpu(env, frame_elapsed, playing ? ctx->fence_seconds : 0, playing);
+#endif
   renderer_clear_instances(usr->r);
-  frame_ended = glfwGetTime();
+  frame_ended = frame_clock();
   menu_frame_cap(env);
 }
 

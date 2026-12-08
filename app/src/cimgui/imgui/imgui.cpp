@@ -6872,7 +6872,17 @@ static ImVec2 CalcWindowSizeAfterConstraint(ImGuiWindow* window, const ImVec2& s
 
     // Minimum size
     ImVec2 size_min = CalcWindowMinSize(window);
-    return ImMax(new_size, size_min);
+    new_size = ImMax(new_size, size_min);
+#ifdef __ANDROID__
+    // A popup can outlive the viewport size it was opened with.
+    if ((window->Flags & ImGuiWindowFlags_Popup) && window->Viewport && !window->ViewportOwned)
+    {
+        const ImVec2 work_size = window->Viewport->WorkSize;
+        if (work_size.x > 0.0f && work_size.y > 0.0f)
+            new_size = ImMin(new_size, work_size);
+    }
+#endif
+    return new_size;
 }
 
 static void CalcWindowContentSizes(ImGuiWindow* window, ImVec2* content_size_current, ImVec2* content_size_ideal)
@@ -7473,6 +7483,10 @@ void ImGui::RenderWindowDecorations(ImGuiWindow* window, const ImRect& title_bar
 
 // When inside a dock node, this is handled in DockNodeCalcTabBarLayout() instead.
 // Render title text, collapse button, close button
+#ifdef __ANDROID__
+extern "C" float android_ui_button_scale(void);
+#endif
+
 void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& title_bar_rect, const char* name, bool* p_open)
 {
     ImGuiContext& g = *GImGui;
@@ -7493,21 +7507,23 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     float pad_l = style.FramePadding.x;
     float pad_r = style.FramePadding.x;
     float button_sz = g.FontSize;
+    const float close_size = title_bar_rect.GetHeight() - style.FramePadding.y * 2.0f;
+    const float collapse_y = title_bar_rect.GetCenter().y - button_sz * 0.5f;
     ImVec2 close_button_pos;
     ImVec2 collapse_button_pos;
     if (has_close_button)
     {
-        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
-        pad_r += button_sz + style.ItemInnerSpacing.x;
+        close_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - close_size, title_bar_rect.Min.y + style.FramePadding.y);
+        pad_r += close_size + style.ItemInnerSpacing.x;
     }
     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Right)
     {
-        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, title_bar_rect.Min.y + style.FramePadding.y);
+        collapse_button_pos = ImVec2(title_bar_rect.Max.x - pad_r - button_sz, collapse_y);
         pad_r += button_sz + style.ItemInnerSpacing.x;
     }
     if (has_collapse_button && style.WindowMenuButtonPosition == ImGuiDir_Left)
     {
-        collapse_button_pos = ImVec2(title_bar_rect.Min.x + pad_l, title_bar_rect.Min.y + style.FramePadding.y);
+        collapse_button_pos = ImVec2(title_bar_rect.Min.x + pad_l, collapse_y);
         pad_l += button_sz + style.ItemInnerSpacing.x;
     }
 
@@ -7521,7 +7537,7 @@ void ImGui::RenderWindowTitleBarContents(ImGuiWindow* window, const ImRect& titl
     {
         ImGuiItemFlags backup_item_flags = g.CurrentItemFlags;
         g.CurrentItemFlags |= ImGuiItemFlags_NoFocus;
-        if (CloseButton(window->GetID("#CLOSE"), close_button_pos))
+        if (CloseButton(window->GetID("#CLOSE"), close_button_pos, close_size))
             *p_open = false;
         g.CurrentItemFlags = backup_item_flags;
     }
@@ -7942,7 +7958,12 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
         // Lock menu offset so size calculation can use it as menu-bar windows need a minimum size.
         window->DC.MenuBarOffset.x = ImMax(ImMax(window->WindowPadding.x, style.ItemSpacing.x), g.NextWindowData.MenuBarOffsetMinVal.x);
         window->DC.MenuBarOffset.y = g.NextWindowData.MenuBarOffsetMinVal.y;
-        window->TitleBarHeight = (flags & ImGuiWindowFlags_NoTitleBar) ? 0.0f : g.FontSize + g.Style.FramePadding.y * 2.0f;
+        float title_button_size = g.FontSize;
+#ifdef __ANDROID__
+        if (p_open && !(flags & ImGuiWindowFlags_NoTitleBar))
+            title_button_size *= android_ui_button_scale();
+#endif
+        window->TitleBarHeight = (flags & ImGuiWindowFlags_NoTitleBar) ? 0.0f : title_button_size + g.Style.FramePadding.y * 2.0f;
         window->MenuBarHeight = (flags & ImGuiWindowFlags_MenuBar) ? window->DC.MenuBarOffset.y + g.FontSize + g.Style.FramePadding.y * 2.0f : 0.0f;
         window->FontRefSize = g.FontSize; // Lock this to discourage calling window->CalcFontSize() outside of current window.
 
@@ -8175,6 +8196,20 @@ bool ImGui::Begin(const char* name, bool* p_open, ImGuiWindowFlags flags)
             }
         window->ResizeBorderHovered = (signed char)border_hovered;
         window->ResizeBorderHeld = (signed char)border_held;
+
+#ifdef __ANDROID__
+        if ((flags & ImGuiWindowFlags_Popup) && !window->ViewportOwned && viewport_work_rect.GetWidth() > 0.0f && viewport_work_rect.GetHeight() > 0.0f)
+        {
+            // The Android activity can rotate after the modal has already appeared.
+            const ImVec2 previous_size = window->Viewport->LastSize;
+            const ImVec2 current_size = window->Viewport->Size;
+            const bool rotated = previous_size.x > 0.0f && previous_size.y > 0.0f &&
+                (previous_size.x < previous_size.y) != (current_size.x < current_size.y);
+            if ((flags & ImGuiWindowFlags_Modal) && rotated && !window_pos_set_by_api && !window_pos_with_pivot)
+                window->Pos = viewport_work_rect.GetCenter() - window->Size * 0.5f;
+            window->Pos = ImTrunc(ImClamp(window->Pos, viewport_work_rect.Min, ImMax(viewport_work_rect.Min, viewport_work_rect.Max - window->Size)));
+        }
+#endif
 
         // Synchronize window --> viewport again and one last time (clamping and manual resize may have affected either)
         if (window->ViewportOwned)

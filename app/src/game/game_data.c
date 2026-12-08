@@ -76,13 +76,14 @@ void display_hotkeys(tuser_data* usr, float offset, font_size sz, float scale) {
   // Marked [X]: Save That for a moment after a press, Hide UI while it is on,
   // Clan Signals and Clone Skin while their menus are open, and Recording
   // while a full recording runs or its controls are open.
-  hotkey* extra[4] = {&usrs->save_that_hotkey,
+  hotkey* extra[5] = {&usrs->save_that_hotkey,
                       &usrs->team_menu_hotkey, &usrs->clone_skin_hotkey,
-                      &usrs->record_hotkey};
-  const char* extra_names[4] = {"TEXT_HOTKEY_SAVE_THAT",
+                      &usrs->record_hotkey, &usrs->interaction_hotkey};
+  const char* extra_names[5] = {"TEXT_HOTKEY_SAVE_THAT",
                                 "TEXT_HOTKEY_CLAN_SIGNALS", "TEXT_HOTKEY_CLONE_SKIN",
-                                "TEXT_HOTKEY_RECORDING"};
-  for (int i = 0; i < 4; i++) {
+                                "TEXT_HOTKEY_RECORDING", "TEXT_INTERACTION"};
+  for (int i = 0; i < 5; i++) {
+    if (i == 4 && extra[i]->key == GLFW_KEY_UNKNOWN) continue;
     // Clone Skin is for VIP members.
     if (i == 2 && ui_social_vip_state() != 1) continue;
     // Clan Signals only while they can be sent: in a clan, or in a VIP member's party.

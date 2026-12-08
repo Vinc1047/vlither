@@ -53,7 +53,7 @@ typedef struct tcontext {
   VkRenderPass load_renderpass;
   // The window passes also have a D16 depth attachment (cleared, never stored), so that the game's scene
   // pipelines are compatible with them and the scene is drawn straight into the window. Android only, and
-  // only with an R8G8B8A8 swapchain (the scene's own format).
+  // with the same color format as the scene.
   bool window_depth;
 
   VmaAllocator allocator;
@@ -92,6 +92,9 @@ void tfatal_wrong_root(const char* missing_file);
 // frame is shown at once (FIFO_RELAXED). Falls back to 0 where the mode is not offered.
 extern int tcontext_vsync_present;
 tcontext* tcontext_create(twindow* window, bool vsync, int fif);
+#ifdef __ANDROID__
+VkRenderPass tcontext_create_scene_pass(tcontext* context);
+#endif
 void tcontext_resize(tcontext* context, const ivec2 size, bool vsync);
 void tcontext_replace_surface(tcontext* context, twindow* window, bool vsync);
 void tcontext_wait_frame(tcontext* context);

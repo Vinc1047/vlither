@@ -314,7 +314,7 @@ static void fx_send_button(char* picked,size_t size){
   float side=igGetFrameHeight();bool on=picked[0]!=0;
   if(on)igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.85f,.62f,.12f,.75f});
   bool open=igButton("##send_effect",(ImVec2){side,side});if(on)igPopStyleColor(1);
-  ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);float icon=side*.62f;ui_social_vip_icon(lo.x+(side-icon)*.5f,lo.y+(side-icon)*.5f,icon);
+  ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);float icon=side*.62f;ui_social_vip_icon(lo.x+(side-icon)*.5f,lo.y+(side-icon)*.5f,icon,1);
   if(!ui_settings_seen("CHAT_SEND_EFFECT"))ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()*.5f,lo.y-6,12,"CHAT_SEND_EFFECT");
   if(igIsItemHovered(0)){char name[64]="";if(on)fx_effect_label(picked,name,sizeof(name));char tip[256];snprintf(tip,sizeof(tip),"%s%s%s",LocalizeText("TEXT_CHAT_SEND_EFFECT"),on?"\n":"",name);igSetTooltip("%s",tip);}
   if(open){ui_settings_mark_seen("CHAT_SEND_EFFECT");igOpenPopup_Str("##send_effect_menu",0);}

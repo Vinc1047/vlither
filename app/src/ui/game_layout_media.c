@@ -24,9 +24,9 @@ static void release(tenv* env, layout_texture* media) {
   if (media->tex) {
     vkDeviceWaitIdle(env->ctx->device);
     if (media->set) igImplVulkan_RemoveTexture(media->set);
-    if (media->animation) animated_background_close(env->ctx, media->animation);
-    destroy_texture(env->ctx, media->tex);
   }
+  animated_background_close(env->ctx, media->animation);
+  if (media->tex) destroy_texture(env->ctx, media->tex);
   *media = (layout_texture){0};
 }
 
@@ -58,14 +58,24 @@ static layout_texture* media_texture(tenv* env, int slot, uint64_t asset) {
       stbi_image_free(pixels);
     }
   }
-  if (media->tex) media->set = igImplVulkan_AddTexture(env->usr->r->linear_sampler, media->tex->view,
-                                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   return media;
+}
+
+static void update_media(tenv* env, layout_texture* media) {
+  if (media->animation && media->updated_frame != igGetFrameCount()) {
+    media->tex = animated_background_update(env->ctx, media->animation);
+    media->updated_frame = igGetFrameCount();
+  }
+  if (media->tex && !media->set)
+    media->set = igImplVulkan_AddTexture(env->usr->r->linear_sampler, media->tex->view,
+                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 ImVec2 ui_layout_media_size(tenv* env, int slot, uint64_t asset) {
   layout_texture* media = media_texture(env, slot, asset);
-  if (!media || !media->tex) return (ImVec2){160, 90};
+  if (!media) return (ImVec2){160, 90};
+  update_media(env, media);
+  if (!media->tex) return (ImVec2){160, 90};
   float w = media->tex->size[0], h = media->tex->size[1];
   float fit = fminf(1, 300 / fmaxf(w, h));
   return (ImVec2){w * fit,h * fit};
@@ -73,11 +83,9 @@ ImVec2 ui_layout_media_size(tenv* env, int slot, uint64_t asset) {
 
 bool ui_layout_media_draw(tenv* env, ImDrawList* draw, int slot, uint64_t asset, ImVec2 at, ImVec2 size) {
   layout_texture* media = media_texture(env, slot, asset);
-  if (!media || !media->tex || !media->set) return false;
-  if (media->animation && media->updated_frame != igGetFrameCount()) {
-    animated_background_update(env->ctx, media->animation);
-    media->updated_frame = igGetFrameCount();
-  }
+  if (!media) return false;
+  update_media(env, media);
+  if (!media->tex || !media->set) return false;
   ImDrawList_AddImage(draw, (ImTextureRef){NULL,(ImTextureID)media->set}, at,
       (ImVec2){at.x + size.x,at.y + size.y}, (ImVec2){0,0}, (ImVec2){1,1}, 0xffffffff);
   return true;

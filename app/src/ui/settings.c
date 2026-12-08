@@ -1,3 +1,14 @@
+/*
+ * File:   app/src/ui/settings.c
+ * Original author: for-loop9
+ * Modified by: Vinc1047
+ * Added:  2026-01-25
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - settings page and the New bubble keys (VIP_LEVELS is a child of REWARDS_VIP_TAB)
+ *  - fresh installs see no New bubbles: "#fresh <build>" in settings-seen.cfg, see seen_fill_fresh
+ */
 #include "../game/redraw.h"
 #include "../game/loop.h"
 #include "../native_dialog.h"
@@ -30,6 +41,9 @@
 #include "popup_utils.h"
 #include "../game/settings_presets.h"
 #include "../game/touch_controls.h"
+#ifdef __ANDROID__
+#include "android_port.h"
+#endif
 #include "game_layout_editor.h"
 #include "../rendering/animated_background.h"
 #ifdef _WIN32
@@ -85,7 +99,7 @@ static void border_color_preview(tenv* env,const float color[3]) {
     revision=settings->game_background_revision;wanted=!settings->game_default_background&&settings->game_background_image;
     if(wanted){if(animated_background_file("app/res/user/game-background.image"))animation=animated_background_open(env->ctx,"app/res/user/game-background.image",&image);else image=create_menu_background_texture(env->ctx,"app/res/user/game-background.image");}
   }
-  if(animation)animated_background_update(env->ctx,animation);
+  if(animation)image=animated_background_update(env->ctx,animation);
   bool custom_image=!settings->game_default_background&&image!=NULL;texture* background=custom_image?image:env->usr->r->bg_tex;
   int mode_index=settings->hotkeys[HOTKEY_ASSIST].active?1:0;gameplay_mode* mode=&settings->modes[mode_index];
   bool visible=mode->show_background&&(custom_image||settings->game_default_background||!settings->custom_game_background);
@@ -123,28 +137,51 @@ static void border_color_preview(tenv* env,const float color[3]) {
 // Settings the player has never clicked carry a red "New" bubble after their
 // label. Which ones were clicked is kept in a file of its own, one name per
 // line, so it survives settings resets and new settings start out as new.
-#define SEEN_FILE "app/res/user/settings-seen.cfg"
-static char seen_settings[512][64];
+// Fresh installs (user_settings.c writes "#fresh" first) see no bubbles at all: every key this build
+// registers is marked seen up front, and while the client is still the build it was installed with no
+// bubble is drawn (a keyed one is marked seen instead). Later builds bubble only what they add.
+// setting_seen itself stays strict: tours and one-time notices keep their keys here too.
+#define SEEN_FILE SETTINGS_SEEN_FILE
+#define SEEN_MAX 4096
+static char seen_settings[SEEN_MAX][64];
 static int seen_count=-1;
-static bool setting_seen(const char* key){
-  if(seen_count<0){
-    seen_count=0;FILE* f=fopen(SEEN_FILE,"r");
-    if(f){char line[80];while(seen_count<512&&fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;if(line[0]&&strlen(line)<64)strcpy(seen_settings[seen_count++],line);}fclose(f);}
-  }
+static char seen_fresh[64]; // the build a fresh install started on, "" for players from before (or once updated)
+static bool seen_fresh_pending;
+static void seen_load(void);
+static bool seen_known(const char* key){
+  seen_load();
   for(int i=0;i<seen_count;i++)if(!strcmp(seen_settings[i],key))return true;
   return false;
 }
-static void setting_mark_seen(const char* key){
-  if(setting_seen(key)||seen_count>=512||strlen(key)>=64)return;
-  strcpy(seen_settings[seen_count++],key);
-  FILE* f=fopen(SEEN_FILE,"a");if(f){fprintf(f,"%s\n",key);fclose(f);}
+static void seen_add(const char* key,FILE* f){
+  if(seen_count>=SEEN_MAX||strlen(key)>=64||seen_known(key))return;
+  strcpy(seen_settings[seen_count++],key);if(f)fprintf(f,"%s\n",key);
 }
+static const char* seen_build(void);
+static void seen_fill_fresh(void);
+static void seen_load(void){
+  if(seen_count>=0)return;
+  seen_count=0;FILE* f=fopen(SEEN_FILE,"r");
+  if(f){char line[80];while(seen_count<SEEN_MAX&&fgets(line,sizeof(line),f)){line[strcspn(line,"\r\n")]=0;
+    if(!strcmp(line,"#fresh"))seen_fresh_pending=true;
+    else if(!strncmp(line,"#fresh ",7))snprintf(seen_fresh,sizeof(seen_fresh),"%s",line+7);
+    else if(line[0]&&line[0]!='#'&&strlen(line)<64)strcpy(seen_settings[seen_count++],line);}fclose(f);}
+  if(seen_fresh_pending)seen_fill_fresh();
+  else if(seen_fresh[0]&&strcmp(seen_fresh,seen_build()))seen_fresh[0]=0;
+}
+static bool setting_seen(const char* key){return seen_known(key);}
+static void setting_mark_seen(const char* key){
+  if(seen_known(key))return;
+  FILE* f=fopen(SEEN_FILE,"a");seen_add(key,f);if(f)fclose(f);
+}
+// Still the build of a fresh install: no New bubble is drawn.
+static bool seen_grace(void){seen_load();return seen_fresh[0]!=0;}
 // A setting's label. The row it starts (the label and the control beside it,
 // across the panel) counts as the setting: a click anywhere on it clears the bubble.
 // Only settings this client added carry the bubble; the stock ones never do.
 // The settings page: General and its kinds of setting, the two gameplay modes and theirs, and Hotkeys.
 enum { PAGE_GENERAL, PAGE_NORMAL, PAGE_ASSIST, PAGE_HOTKEYS, PAGE_GAMEPLAY, PAGES };
-enum { GENERAL_ALL, GENERAL_LANGUAGE, GENERAL_INTERFACE, GENERAL_DISPLAY, GENERAL_BACKGROUNDS, GENERAL_CONTROLS, GENERAL_ADVANCED, GENERAL_PRESETS, GENERAL_SOCIAL_THEME, GENERAL_SINGLEPLAYER, GENERAL_KINDS };
+enum { GENERAL_ALL, GENERAL_LANGUAGE, GENERAL_INTERFACE, GENERAL_DISPLAY, GENERAL_BACKGROUNDS, GENERAL_CONTROLS, GENERAL_ADVANCED, GENERAL_PRESETS, GENERAL_SOCIAL_THEME, GENERAL_SINGLEPLAYER, GENERAL_MOBILE, GENERAL_KINDS };
 enum { MODE_ALL, MODE_DISPLAY, MODE_RENDER, MODE_BOOST, MODE_FOOD, MODE_FUN, MODE_KINDS };
 // Each with where it is on the page, so the sidebar can show the bubble on the way there. page is PAGE_NORMAL
 // for a mode's setting (it is in both), and -1 for a key no label is shown under any more.
@@ -153,8 +190,11 @@ enum { MODE_ALL, MODE_DISPLAY, MODE_RENDER, MODE_BOOST, MODE_FOOD, MODE_FUN, MOD
 static const struct { const char* key; int page, kind; } added[]={
  {"SETTINGS_BACK_BUTTON",-1,0},
 #ifdef __ANDROID__
- // Touch controls (the Android client only, 2026-11-28): a new group of its own under Controls, one bubble on its heading.
- {"TEXT_TOUCH_CONTROLS",PAGE_GENERAL,GENERAL_CONTROLS},
+ {"TEXT_SETTINGS_KIND_MOBILE",PAGE_GENERAL,GENERAL_MOBILE},
+#ifdef __ANDROID__
+ {"TEXT_MOBILE_REFRESH_RATE",PAGE_GENERAL,GENERAL_MOBILE},{"TEXT_MOBILE_SOCIAL_BUTTON_SCALE",PAGE_GENERAL,GENERAL_MOBILE},
+#endif
+ {"TOUCH_ZOOM_INDEPENDENT",PAGE_GENERAL,GENERAL_MOBILE},{"TEXT_TOUCH_BUTTON_SHAPES",PAGE_GENERAL,GENERAL_MOBILE},
 #endif
  // Staff requests and warnings (staff_requests_ui.inc): the user menu's Send request and Issue warning, and the Admin
  // window's Warnings and Staff requests pages with their bubble on the Admin button.
@@ -180,13 +220,29 @@ static const struct { const char* key; int page, kind; } added[]={
  {"TEXT_REWARD_ANIMATIONS",-1,0},
  // The chat bridge (social_ui.c Privacy page): Show my Global messages on Discord.
  {"TEXT_PRIVACY_DISCORD_BRIDGE",-1,0},
+ // Hide my game client (social_ui.c Privacy page), added later.
+ {"TEXT_PRIVACY_HIDE_GAME_CLIENT",-1,0},
+ // Show me in public winner lists and leaderboards (social_ui.c Privacy page), added later with Recent Winners.
+ {"TEXT_PRIVACY_SHOW_WINNERS",-1,0},{"WEB_PRIVACY_HIDE_CLAN_BADGES",-1,0},{"CLAN_ACHIEVEMENTS",-1,0},
+ // Synchronization configuration (sync_config_ui.inc, 2026-12-06): a button added later to My Settings -> Account & Security.
+ {"ACCOUNT_SYNC_CONFIG",-1,0},
+ // Discord account popup (account_links_ui.inc, 2026-12-06): a button added later to My Settings -> Account & Security.
+ {"ACCOUNT_DISCORD_LINK",-1,0},
+ // Staff Inspection (account_links_ui.inc, 2026-12-06): a new window behind one button on profiles, admins only.
+ {"STAFF_INSPECTION",-1,0},
+ // Accept as exact (reserved_ui.inc, 2026-12-06): added later to the extra snake name requests.
+ {"IDENTIFIER_ACCEPT_EXACT",-1,0},
+ // Edit... (reserved_ui.inc, 2026-12-07): added later to the extra snake name requests, name + Match Entirety only.
+ {"IDENTIFIER_EDIT",-1,0},
  // The moderator list of sent notices (announcement_ui.inc): grouped by date, with these controls added to it.
- {"CLAN_EMOJIS",-1,0},{"CLAN_DISCORD_BRIDGE",-1,0},{"CHAT_STICKERS",-1,0},{"CHAT_STICKER_FAVORITES",-1,0},{"CHAT_STICKER_EXPLORE",-1,0},{"CLAN_LEVELS",-1,0},{"CLAN_MEMBER_CARD",-1,0},{"CLAN_CLAIMABLE_MEMBERS",-1,0},{"CLAN_XP_GRAPH",-1,0},{"CLAN_STATS_TIER_LIST",-1,0},{"REACTION_CLAN_EMOJIS",-1,0},
+ {"CLAN_EMOJIS",-1,0},{"CLAN_DISCORD_BRIDGE",-1,0},{"CHAT_STICKERS",-1,0},{"CHAT_STICKER_FAVORITES",-1,0},{"CHAT_STICKER_EXPLORE",-1,0},{"CLAN_LEVELS",-1,0},{"CLAN_MEMBER_CARD",-1,0},{"CLAN_CARDS_VISIT",-1,0},{"CLAN_CLAIMABLE_CARDS",-1,0},{"CLAN_PUBLIC_CARDS",-1,0},{"CLAN_CLAIMABLE_MEMBERS",-1,0},{"CLAN_XP_GRAPH",-1,0},{"CLAN_STATS_TIER_LIST",-1,0},{"REACTION_CLAN_EMOJIS",-1,0},
  // The clan emoji editor (clan_emoji_editor.inc, 2026-11-21), added to the Emojis section later.
  {"CLAN_EMOJI_EDITOR",-1,0},
  // The minimap marker image editor (clan_emoji_editor.inc, 2026-11-21), added to Gameplay → Team → Configure marker later.
  {"CLAN_MARKER_IMAGE_EDITOR",-1,0},{"MINIMAP_EMOJI_PICKER",-1,0},
  {"ANNOUNCE_GROUPING",-1,0},{"ANNOUNCE_ONLY_OPEN",-1,0},{"ANNOUNCE_JUMP",-1,0},{"ANNOUNCE_COLLAPSE_ALL",-1,0},
+ // The Welcome back popup's game list (social_ui.c draw_away_popup), added to the popup later.
+ {"AWAY_GAME_LIST",-1,0},
  // Notice removals (negative amounts) and their Round to zero checkbox, added to the notice form later.
  {"ANNOUNCE_ROUND_ZERO",-1,0},
  {"ANNOUNCE_UNDO",-1,0},{"ANNOUNCE_VIP_ITEMS",-1,0},{"ANNOUNCE_VIP7_ITEM",-1,0},{"ANNOUNCE_VIP30_ITEM",-1,0},{"ANNOUNCE_VIP_PERMANENT_ITEM",-1,0},
@@ -198,11 +254,14 @@ static const struct { const char* key; int page, kind; } added[]={
  {"CHAT_SEND_AS_STAFF",-1,0},{"PARTY_SHARE",-1,0},{"CHAT_SHARE_CONFIG",-1,0},{"CHAT_SHARE_SKIN",-1,0},{"MINIMAP_ICON_SIZE",-1,0},{"SKIN_PREVIEW_ZOOM",-1,0},{"ACCOUNT_SWITCHER",-1,0},
  // The chat picker (chat_picker_ui.inc, 2026-11-21): the smiley's window, its search and its GIF / Stickers tabs; voice
  // messages (chat_voice_ui.inc), a row of the + menu.
- {"CHAT_EMOJI_PICKER",-1,0},{"CHAT_EMOJI_SEARCH",-1,0},{"CHAT_PICKER_TABS",-1,0},{"CHAT_VOICE",-1,0},{"REWARDS_QUESTS_TAB",-1,0},{"REWARDS_INVENTORY_TAB",-1,0},{"REWARDS_VIP_TAB",-1,0},{"REWARDS_STORE_VIP_TIMED",-1,0},{"PROFILE_DECORATION",-1,0},{"PROFILE_DECORATION_PACKS",-1,0},{"APPEARANCE_DECORATIONS",-1,0},{"ANNOUNCE_DECORATIONS",-1,0},{"DECORATION_STUDIO",-1,0},{"CLAN_DECORATIONS",-1,0},{"STORE_CHESTS",-1,0},{"INVENTORY_CHESTS",-1,0},{"INVENTORY_RECYCLE",-1,0},{"REWARDS_TOP_UP_TAB",-1,0},{"TEXT_ANNOUNCE_QUEST_POINTS",-1,0},
+ {"CHAT_EMOJI_PICKER",-1,0},{"CHAT_EMOJI_SEARCH",-1,0},{"CHAT_PICKER_TABS",-1,0},{"CHAT_VOICE",-1,0},{"REWARDS_QUESTS_TAB",-1,0},{"REWARDS_INVENTORY_TAB",-1,0},{"REWARDS_VIP_TAB",-1,0},{"REWARDS_STORE_VIP_TIMED",-1,0},{"PROFILE_DECORATION",-1,0},{"PROFILE_DECORATION_PACKS",-1,0},{"APPEARANCE_DECORATIONS",-1,0},{"PROFILE_SNAKEATAR",-1,0},{"ANNOUNCE_DECORATIONS",-1,0},{"DECORATION_STUDIO",-1,0},{"DECORATION_PACKLESS",-1,0},{"CLAN_DECORATIONS",-1,0},{"STORE_CHESTS",-1,0},{"INVENTORY_CHESTS",-1,0},{"INVENTORY_RECYCLE",-1,0},{"INVENTORY_MARKET",-1,0},{"REWARDS_TOP_UP_TAB",-1,0},{"VIP_LEVELS",-1,0},{"TEXT_ANNOUNCE_QUEST_POINTS",-1,0},
+ {"STORE_CHEST_LIMIT_RESET",-1,0},
+ // Recent Winners on the chest pages and Choice crates in the inventory (chests_ui.inc), added later.
+ {"STORE_CHEST_WINNERS",-1,0},{"CHOICE_CRATES",-1,0},{"TOP_UP_BOARD",-1,0},
  // Snake Tags (snake_tags_ui.inc): several tags of the player's own, and slots to buy for them.
  {"TAG_SLOTS",-1,0},
  // The weekly quests' day runs (gifts_ui.inc, 2026-11-22): signing in, chatting and playing on 7 days in a row.
- {"QUEST_LOGIN_DAYS",-1,0},{"QUEST_CHAT_DAYS",-1,0},{"QUEST_PLAY_DAYS",-1,0},
+ {"QUEST_LOGIN_DAYS",-1,0},{"QUEST_CHAT_DAYS",-1,0},{"QUEST_PLAY_DAYS",-1,0},{"QUEST_DAILY_SIX",-1,0},{"QUEST_DAILY_BAR",-1,0},{"QUEST_ACH_SCALES",-1,0},{"VIP_STORE_PASS",-1,0},
  // The Rewards Center (rewards_center.inc, 2026-11-22): the full-screen window behind My Profile's Rewards button; its tabs came with it.
  {"REWARDS_CENTER",-1,0},
  // Create a Party (party_invites_ui.inc): the button under the Top 10; its window, settings and invitations are covered by it.
@@ -210,6 +269,8 @@ static const struct { const char* key; int page, kind; } added[]={
  {"social.music_rooms.chat_stickers",-1,0},{"social.music_rooms.chat_shortcut",-1,0},{"social.music_rooms.developers_choice",-1,0},{"social.music_rooms.chat_media",-1,0},{"social.music_rooms.play_now",-1,0},{"social.music_rooms.add_music",-1,0},{"social.music_rooms.previous_track",-1,0},
  {"social.music_rooms.selected_songs",-1,0},{"social.music_rooms.discover",-1,0},
  {"social.music_rooms.room_menu",-1,0},
+ // Music room invitations (2026-12-06): Invite in a room, and Share music room in the chats' + menu.
+ {"social.music_rooms.invite",-1,0},{"MUSIC_ROOM_SHARE",-1,0},
  {"PARTY_CREATE",-1,0},{"PARTY_CHAT",-1,0},
  // The full-screen clan page (clan_fullscreen.inc, 2026-11-22), for everyone now: the View button on the clan page.
  {"CLAN_FULLSCREEN_VIEW",-1,0},
@@ -250,11 +311,14 @@ static const struct { const char* key; int page, kind; } added[]={
   {"TEXT_RESOLUTION_SCALE_F3931361",PAGE_GENERAL,GENERAL_DISPLAY},{"TEXT_BOT_DETECTION_F21FF454",PAGE_GENERAL,GENERAL_ADVANCED},
   {"TEXT_ENTER_BOT_IN_CHAT_2BBB5B31",PAGE_GENERAL,GENERAL_ADVANCED},{"TEXT_UNIFORM_NICK_COLOR_2F58D823",PAGE_GENERAL,GENERAL_INTERFACE},
   {"TEXT_UI_UPDATE_RATE_9F3DCFEC",PAGE_GENERAL,GENERAL_INTERFACE},{"TEXT_HOTKEY_SAVE_THAT",PAGE_HOTKEYS,0},
-  {"TEXT_HOTKEY_CLAN_SIGNALS",PAGE_HOTKEYS,0},{"SIGNAL_MENU_STYLE",PAGE_GENERAL,GENERAL_CONTROLS},{"TEXT_PERF_GRAPH",PAGE_GENERAL,GENERAL_INTERFACE},{"TEXT_HOTKEY_RECORDING",PAGE_HOTKEYS,0},
+  {"TEXT_INTERACTION",PAGE_HOTKEYS,0},{"INTERACTION_STICKERS",PAGE_GENERAL,GENERAL_INTERFACE},{"TEXT_HOTKEY_CLAN_SIGNALS",PAGE_HOTKEYS,0},{"SIGNAL_MENU_STYLE",PAGE_GENERAL,GENERAL_CONTROLS},{"TEXT_PERF_GRAPH",PAGE_GENERAL,GENERAL_INTERFACE},{"TEXT_HOTKEY_RECORDING",PAGE_HOTKEYS,0},
   {"TEXT_DISABLE_ZOOM",PAGE_GENERAL,GENERAL_DISPLAY},{"TEXT_UI_FONT",PAGE_GENERAL,GENERAL_INTERFACE},{"TEXT_REVERSE_STEERING",PAGE_GENERAL,GENERAL_CONTROLS},
   {"TEXT_HEAD_MARKER_STYLE",-1,0},{"HEAD_MARKER_DANGER",PAGE_GENERAL,GENERAL_ADVANCED},{"TEXT_CLASSIC_MINIMAP",PAGE_GENERAL,GENERAL_INTERFACE},
   {"TEXT_ALWAYS_SHOW_HOTKEYS",PAGE_GENERAL,GENERAL_INTERFACE},
-  {"TEXT_FOOD_COLOR_RANGE",PAGE_NORMAL,MODE_FOOD},{"TEXT_FOOD_SHADER_ROTATION",PAGE_NORMAL,MODE_FOOD},{"PRESET_BENCHMARK",PAGE_GENERAL,GENERAL_PRESETS},{"TEXT_SETTINGS_FPS_BUDGET",PAGE_GENERAL,GENERAL_ALL},
+  {"TEXT_FOOD_COLOR_RANGE",PAGE_NORMAL,MODE_FOOD},{"TEXT_FOOD_SHADER_ROTATION",PAGE_NORMAL,MODE_FOOD},{"PRESET_BENCHMARK",PAGE_GENERAL,GENERAL_PRESETS},
+#ifndef __ANDROID__
+  {"TEXT_SETTINGS_FPS_BUDGET",PAGE_GENERAL,GENERAL_ALL},
+#endif
   // A setting that had its bubble clicked away and has gained options since: a key of its own for those
   // (see setting_label_mode_as), so the bubble is back until it is clicked again.
   {"FOOD_SHADER_CUSTOM",PAGE_NORMAL,MODE_FOOD},{"BOOST_EFFECT_NEON",PAGE_NORMAL,MODE_BOOST},{"TEXT_FOOD_BRIGHTNESS",PAGE_NORMAL,MODE_FOOD},{"TEXT_FOOD_NEON",PAGE_NORMAL,MODE_FOOD},
@@ -285,6 +349,7 @@ void ui_settings_mark_seen(const char* key){setting_mark_seen(key);}
 // The red "New" pill, drawn with its left edge at x and centred on a line starting at y and line pixels tall. Returns its width.
 // A bubble's children: what it leads to, which go with it when the bubble itself is clicked.
 static const struct { const char* parent; const char* child; } bubble_children[]={
+ {"TEXT_SETTINGS_KIND_MOBILE","TEXT_MOBILE_REFRESH_RATE"},{"TEXT_SETTINGS_KIND_MOBILE","TEXT_MOBILE_SOCIAL_BUTTON_SCALE"},{"TEXT_SETTINGS_KIND_MOBILE","TOUCH_ZOOM_INDEPENDENT"},{"TEXT_SETTINGS_KIND_MOBILE","TEXT_TOUCH_BUTTON_SHAPES"},
  {"CONFIG_REPOSITORY","CONFIG_REPO_READ_MORE"},{"CONFIG_REPOSITORY","CONFIG_REPO_EDIT_DETAILS"},{"CONFIG_REPOSITORY","CONFIG_REPO_SHARE"},
  {"social.music_rooms","social.music_rooms.track_details"},{"social.music_rooms","social.music_rooms.chat_actions"},
  {"social.music_rooms","social.music_rooms.chat_stickers"},{"social.music_rooms","social.music_rooms.chat_shortcut"},
@@ -292,8 +357,11 @@ static const struct { const char* parent; const char* child; } bubble_children[]
  {"social.music_rooms.add_music","social.music_rooms.developers_choice"},
  {"social.music_rooms.add_music","social.music_rooms.selected_songs"},{"social.music_rooms.add_music","social.music_rooms.discover"},
  {"social.music_rooms","social.music_rooms.room_menu"},
+ {"social.music_rooms","social.music_rooms.invite"},
  // The weekly quests' day runs (2026-11-22), added to the Quests tab later.
  {"REWARDS_QUESTS_TAB","QUEST_LOGIN_DAYS"},{"REWARDS_QUESTS_TAB","QUEST_CHAT_DAYS"},{"REWARDS_QUESTS_TAB","QUEST_PLAY_DAYS"},
+ // Six dailies with Claim, the daily points bar and achievement Scales (2026-12-07); the VIP Store's level pass.
+ {"REWARDS_QUESTS_TAB","QUEST_DAILY_SIX"},{"REWARDS_QUESTS_TAB","QUEST_DAILY_BAR"},{"REWARDS_QUESTS_TAB","QUEST_ACH_SCALES"},{"REWARDS_VIP_TAB","VIP_STORE_PASS"},
  {"ANNOUNCE_VIP_ITEMS","ANNOUNCE_VIP7_ITEM"},{"ANNOUNCE_VIP_ITEMS","ANNOUNCE_VIP30_ITEM"},{"ANNOUNCE_VIP_ITEMS","ANNOUNCE_VIP_PERMANENT_ITEM"},
  {"ANNOUNCE_GROUPING","ANNOUNCE_ONLY_OPEN"},{"ANNOUNCE_GROUPING","ANNOUNCE_JUMP"},{"ANNOUNCE_GROUPING","ANNOUNCE_COLLAPSE_ALL"},
  // Allow Standalone on clan tags (2026-11-16), added to the clan trigger tags later.
@@ -315,7 +383,7 @@ static const struct { const char* parent; const char* child; } bubble_children[]
  {"CHAT_STICKERS","CHAT_STICKER_FAVORITES"},{"CHAT_STICKERS","CHAT_STICKER_EXPLORE"},
  // Static Name on the unclaimed account editor (2026-11-28): reached through the Admin button and its Reserved page.
  {"STAFF_ADMIN_PAGES","RESERVED_STATIC_NAME"},
- {"STAFF_ADMIN_PAGES","STAFF_ADMIN_WARNINGS"},{"STAFF_ADMIN_PAGES","DECORATION_STUDIO"},{"PROFILE_DECORATION","PROFILE_DECORATION_PACKS"},{"STORE_CHESTS","INVENTORY_CHESTS"},{"REWARDS_INVENTORY_TAB","INVENTORY_RECYCLE"},{"STAFF_ADMIN_PAGES","STAFF_ADMIN_REQUESTS"},
+ {"STAFF_ADMIN_PAGES","STAFF_ADMIN_WARNINGS"},{"STAFF_ADMIN_PAGES","DECORATION_STUDIO"},{"DECORATION_STUDIO","DECORATION_PACKLESS"},{"PROFILE_DECORATION","PROFILE_DECORATION_PACKS"},{"STORE_CHESTS","INVENTORY_CHESTS"},{"STORE_CHESTS","STORE_CHEST_LIMIT_RESET"},{"STORE_CHESTS","STORE_CHEST_WINNERS"},{"REWARDS_TOP_UP_TAB","TOP_UP_BOARD"},{"REWARDS_INVENTORY_TAB","CHOICE_CRATES"},{"REWARDS_INVENTORY_TAB","INVENTORY_RECYCLE"},{"REWARDS_INVENTORY_TAB","INVENTORY_MARKET"},{"REWARDS_VIP_TAB","VIP_LEVELS"},{"STAFF_ADMIN_PAGES","STAFF_ADMIN_REQUESTS"},
  {"TEXT_HOTKEY_PICKER_TITLE","TEXT_HOTKEY_WHEEL"},{"TEXT_HOTKEY_PICKER_TITLE","TEXT_HOTKEY_CONFIRM_SELECTION"},
  {"KILLCAM_MY_CLIPS","TEXT_CLIP_BATTLEDOME_TAB"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_ACK_ALL_NEW"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_MULTI_SELECT"},{"KILLCAM_MY_CLIPS","TEXT_CLIP_CREATOR_HEART"},{"KILLCAM_MY_CLIPS","CLIP_COMMENT_STICKERS"},
  {"TEXT_PARTNER_PROGRAM","PARTNER_PROGRAM_SHORTCUT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_WEEKLY_PLAY"},{"TEXT_PARTNER_OPEN_PAGE","TEXT_PARTNER_WEEKLY_PLAY"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_DISCORD_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_PURCHASE_CONFIRM"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_REFRESH"},{"TEXT_PARTNER_CONTRACT","TEXT_PARTNER_REFRESH"},{"TEXT_PARTNER_CLAIM","TEXT_PARTNER_CLAIM_ALL"},{"TEXT_PARTNER_DISCORD_REWARDS","TEXT_PARTNER_DISCORD_CLAIM_ALL"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CLAIM"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_DISCORD_REWARDS"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_EULA_ACCEPT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_LINK"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_ENTER_CODE"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_CONTRACT"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_OPEN_PAGE"},{"TEXT_PARTNER_OPEN_PAGE","TEXT_PARTNER_SPECTATOR"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_STATS"},{"TEXT_PARTNER_PROGRAM","TEXT_PARTNER_STREAMING"},
@@ -336,6 +404,40 @@ static const struct { const char* parent; const char* child; } bubble_children[]
   {"SINGLEPLAYER_CONFIGURE","SINGLEPLAYER_LIMIT_516"},{"SINGLEPLAYER_CONFIGURE","TEXT_SINGLEPLAYER_BOTS"},{"SINGLEPLAYER_CONFIGURE","TEXT_SINGLEPLAYER_SMARTNESS"},{"SINGLEPLAYER_CONFIGURE","TEXT_SINGLEPLAYER_SKIP_SETUP"},
   {"TEXT_PLAY_MODE","TEXT_PLAY_SINGLEPLAYER"},{"TEXT_PLAY_MODE","TEXT_PLAY_PEPE_RUN"},{"TEXT_PLAY_MODE","TEXT_PLAY_AI"},{"LAYOUT_PICKER","LAYOUT_CLASSIC"},{"LAYOUT_PICKER","LAYOUT_NTL"},{"AI_DEV_OPEN","AI_DEV_EXIT"},
 {"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_AUTO"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_HEMISPHERE"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_MOTION"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_DECORATIONS"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_SPEED"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_1"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_2"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_3"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_4"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_5"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_6"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_THEME_7"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_0"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_1"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_2"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_3"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_4"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_5"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_6"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_7"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_8"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_9"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_10"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_11"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_12"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_ENTITY_13"},{"SOCIAL_SPECIAL_CATEGORY","SOCIAL_SPECIAL_HOLIDAY"},};
+// Bubble keys outside added[] and bubble_children; a fresh install marks them seen with the rest.
+// Not for one-time notices or tours (CHESTS_NOTICE, TOUR_*): new players must still get those.
+static const char* const unlisted_bubbles[]={
+ "BACKGROUND_GAME_GALAXY_QUALITY","FLAG_DISPUTE","KILLCAM_SAVE_THAT","PRESET_NTL","PRESET_SLITHER_LOL","RECORDING_CAPTURE_CURSOR",
+ "SETTINGS_COPY_ARROWS","SETTINGS_COPY_MODE","SKIN_SUBMIT_COSMETICS","TEXT_AI_KEEP_ASK","TEXT_AI_KEEP_DEFAULT_STYLE","TEXT_AI_KEEP_DONT_ASK",
+ "BOARD_PEPE_RUNNER",
+};
+// What this build counts as "now": its version and a hash of every key it registers, so a release
+// that only adds keys (mobile keeps APP_VERSION) still ends a fresh install's grace.
+static const char* seen_build(void){
+  static char build[64];if(build[0])return build;
+  unsigned h=2166136261u;
+  #define SEEN_HASH(text) for(const char* c=(text);*c;c++)h=(h^(unsigned char)*c)*16777619u
+  for(size_t i=0;i<sizeof(added)/sizeof(added[0]);i++)SEEN_HASH(added[i].key);
+  for(size_t i=0;i<sizeof(bubble_children)/sizeof(bubble_children[0]);i++){SEEN_HASH(bubble_children[i].parent);SEEN_HASH(bubble_children[i].child);}
+  for(size_t i=0;i<sizeof(unlisted_bubbles)/sizeof(unlisted_bubbles[0]);i++)SEEN_HASH(unlisted_bubbles[i]);
+  #undef SEEN_HASH
+  snprintf(build,sizeof(build),"%s-%08x",APP_VERSION,h);return build;
+}
+// The first read after a fresh install: everything registered goes in as seen, the file gets the build.
+static void seen_fill_fresh(void){
+  seen_fresh_pending=false;snprintf(seen_fresh,sizeof(seen_fresh),"%s",seen_build());
+  FILE* f=fopen(SEEN_FILE,"w");if(!f)return;
+  fprintf(f,"#fresh %s\n",seen_fresh);
+  for(int i=0;i<seen_count;i++)fprintf(f,"%s\n",seen_settings[i]);
+  char key[64];
+  for(size_t i=0;i<sizeof(added)/sizeof(added[0]);i++){
+    if(added[i].page==PAGE_NORMAL){for(int m=0;m<2;m++){snprintf(key,sizeof(key),"%.56s#%d",added[i].key,m);seen_add(key,f);}}
+    else seen_add(added[i].key,f);
+  }
+  for(size_t i=0;i<sizeof(bubble_children)/sizeof(bubble_children[0]);i++){seen_add(bubble_children[i].parent,f);seen_add(bubble_children[i].child,f);}
+  for(size_t i=0;i<sizeof(unlisted_bubbles)/sizeof(unlisted_bubbles[0]);i++)seen_add(unlisted_bubbles[i],f);
+  fclose(f);
+}
 void ui_settings_clear_bubble(const char* key){
   setting_mark_seen(key);
   for(size_t i=0;i<sizeof(bubble_children)/sizeof(bubble_children[0]);i++)if(!strcmp(bubble_children[i].parent,key))ui_settings_clear_bubble(bubble_children[i].child);
@@ -355,11 +457,13 @@ static bool bubble_clicked;
 bool ui_settings_new_bubble_clicked(void){return bubble_clicked;}
 // Any setting on a settings page not clicked yet: the main menu's Settings button shows the way to it (2026-11-23).
 bool ui_settings_any_new(void){
+  if(seen_grace())return false;
   static int frame=-100;static bool any;if(igGetFrameCount()-frame<15&&igGetFrameCount()>=frame)return any; // looked up a few times a second
   frame=igGetFrameCount();any=false;for(int p=0;p<PAGES&&!any;p++)if(p!=PAGE_GAMEPLAY&&(p!=PAGE_HOTKEYS||touch_controls_keyboard())&&settings_section_new(p,0))any=true;return any;
 }
 float ui_settings_new_bubble(float x,float y,float line){
   bubble_clicked=false;
+  if(seen_grace())return 0;
   const char* badge=LocalizeText("TEXT_NEW_BADGE");float font=igGetFontSize();
   igPushFont(igGetFont(),font*.72f);
   ImVec2 badge_size;igCalcTextSize(&badge_size,badge,NULL,false,-1);
@@ -377,6 +481,7 @@ float ui_settings_new_bubble(float x,float y,float line){
   igPopFont();return width;
 }
 float ui_settings_new_bubble_for(float x,float y,float line,const char* key){
+  if(seen_grace()){setting_mark_seen(key);return 0;}
   float width=ui_settings_new_bubble(x,y,line);
   if(bubble_clicked)ui_settings_clear_bubble(key);
   return width;
@@ -532,7 +637,7 @@ static void setting_label_keyed(const char* key,const char* text){
   }
   igTextUnformatted(text,NULL);
   if(!setting_is_new(key)||setting_seen(key))return;
-  if(igIsMouseClicked_Bool(0,false)&&igIsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)&&igIsMouseHoveringRect((ImVec2){window.x,at.y},(ImVec2){window.x+size.x,at.y+line},false)){if(igIsMouseHoveringRect((ImVec2){at.x-new_bubble_width()-6,at.y},(ImVec2){at.x-6,at.y+line},false))ui_settings_clear_bubble(key);else if(strcmp(key,"TEXT_STEERING_ADJUSTMENT")&&strcmp(key,"TEXT_CONFIGURE_GAME_ACTIONS")&&strcmp(key,"TEXT_GAME_LAYOUT_EDITOR")&&strcmp(key,"TEXT_LAYOUT_PLACE_ITEMS")&&strcmp(key,"TEXT_LAYOUT_VISIBILITY")&&strcmp(key,"LAYOUT_EDITOR_BACK")&&strcmp(key,"LAYOUT_ITEM_EDITOR")&&strcmp(key,"TEXT_LAYOUT_IMPORT_IMAGE")&&strcmp(key,"LAYOUT_EDGE_RESIZE")&&strcmp(key,"LAYOUT_CURRENT_CLAN"))setting_mark_seen(key);return;}
+  if(igIsMouseClicked_Bool(0,false)&&igIsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)&&igIsMouseHoveringRect((ImVec2){window.x,at.y},(ImVec2){window.x+size.x,at.y+line},false)){if(igIsMouseHoveringRect((ImVec2){at.x-new_bubble_width()-6,at.y},(ImVec2){at.x-6,at.y+line},false))ui_settings_clear_bubble(key);else if(strcmp(key,"TEXT_INTERACTION")&&strcmp(key,"INTERACTION_STICKERS")&&strcmp(key,"TEXT_STEERING_ADJUSTMENT")&&strcmp(key,"TEXT_CONFIGURE_GAME_ACTIONS")&&strcmp(key,"TEXT_GAME_LAYOUT_EDITOR")&&strcmp(key,"TEXT_LAYOUT_PLACE_ITEMS")&&strcmp(key,"TEXT_LAYOUT_VISIBILITY")&&strcmp(key,"LAYOUT_EDITOR_BACK")&&strcmp(key,"LAYOUT_ITEM_EDITOR")&&strcmp(key,"TEXT_LAYOUT_IMPORT_IMAGE")&&strcmp(key,"LAYOUT_EDGE_RESIZE")&&strcmp(key,"LAYOUT_CURRENT_CLAN")&&strcmp(key,"TOUCH_ZOOM_INDEPENDENT")&&strcmp(key,"TEXT_TOUCH_BUTTON_SHAPES"))setting_mark_seen(key);return;}
   // Wide and low: a pill no taller than the label, in the room kept before it (setting_cell), so the label stays put.
   ui_settings_new_bubble(at.x-new_bubble_width()-6,at.y,line);
   float scroll=igGetScrollY();
@@ -699,13 +804,13 @@ static void ui_render_scale_slider(user_settings* usrs) {
 // going from Normal to Assist keeps it.
 static int settings_page = PAGE_GENERAL, general_kind, mode_kind;
 static const char* const general_kind_names[GENERAL_KINDS] = {"TEXT_SETTINGS_KIND_ALL", "TEXT_SETTINGS_KIND_LANGUAGE", "TEXT_SETTINGS_KIND_INTERFACE", "TEXT_SETTINGS_KIND_DISPLAY_ZOOM",
-                                                              "TEXT_SETTINGS_KIND_BACKGROUNDS", "TEXT_SETTINGS_KIND_CONTROLS", "TEXT_SETTINGS_KIND_ADVANCED", "TEXT_SETTINGS_KIND_PRESETS", "TEXT_SOCIAL_THEME", "TEXT_PLAY_SINGLEPLAYER"};
+                                                              "TEXT_SETTINGS_KIND_BACKGROUNDS", "TEXT_SETTINGS_KIND_CONTROLS", "TEXT_SETTINGS_KIND_ADVANCED", "TEXT_SETTINGS_KIND_PRESETS", "TEXT_SOCIAL_THEME", "TEXT_PLAY_SINGLEPLAYER", "TEXT_SETTINGS_KIND_MOBILE"};
 static const char* const mode_kind_names[MODE_KINDS] = {"TEXT_SETTINGS_KIND_ALL", "TEXT_SETTINGS_KIND_DISPLAY", "TEXT_SETTINGS_KIND_RENDER",
                                                         "TEXT_SETTINGS_KIND_BOOST", "TEXT_SETTINGS_KIND_FOOD", "TEXT_COSMETIC_FUN"};
 static const char* const mode_names[2] = {"TEXT_SETTINGS_MODE_NORMAL", "TEXT_SETTINGS_MODE_ASSIST"};
 // A settings path someone posted (settings_path.h) uses these pages and kinds by number.
 _Static_assert(SETTINGS_PATH_GENERAL == PAGE_GENERAL && SETTINGS_PATH_NORMAL == PAGE_NORMAL && SETTINGS_PATH_ASSIST == PAGE_ASSIST && SETTINGS_PATH_HOTKEYS == PAGE_HOTKEYS && SETTINGS_PATH_GAMEPLAY == PAGE_GAMEPLAY, "settings_path.h pages");
-_Static_assert(GENERAL_KINDS == 10 && MODE_KINDS == 6, "settings_path.h kinds");
+_Static_assert(GENERAL_KINDS == 11 && MODE_KINDS == 6, "settings_path.h kinds");
 void ui_settings_show_path(int page, int kind) {
   if (page < 0 || page >= PAGES) return;
   settings_page = page; settings_search[0] = 0;
@@ -1123,17 +1228,22 @@ static const ImU32 page_lights[PAGES] = {0xffffd59a, 0xffaaf096, 0xff8cc8ff, 0xf
 static const struct { const char* text; int kind; } general_settings[] = {
   {"TEXT_LANGUAGE", GENERAL_LANGUAGE},
   {"TEXT_SINGLEPLAYER_SETTINGS_LABEL", GENERAL_SINGLEPLAYER}, {"TEXT_SINGLEPLAYER_BOTS", GENERAL_SINGLEPLAYER}, {"TEXT_SINGLEPLAYER_SMARTNESS", GENERAL_SINGLEPLAYER}, {"TEXT_SINGLEPLAYER_SKIP_SETUP", GENERAL_SINGLEPLAYER},
-  {"TEXT_GAME_LAYOUT_EDITOR", GENERAL_INTERFACE}, {"TEXT_TOP_TEN_TITLE_LABEL", GENERAL_INTERFACE}, {"TEXT_CURSOR_SIZE_4F44D7A3", GENERAL_INTERFACE}, {"TEXT_UI_FONT_SIZE_178AEA9C", GENERAL_INTERFACE},
+  {"TEXT_GAME_LAYOUT_EDITOR", GENERAL_INTERFACE}, {"TEXT_INTERACTION_CONFIGURE", GENERAL_INTERFACE}, {"TEXT_TOP_TEN_TITLE_LABEL", GENERAL_INTERFACE}, {"TEXT_CURSOR_SIZE_4F44D7A3", GENERAL_INTERFACE}, {"TEXT_UI_FONT_SIZE_178AEA9C", GENERAL_INTERFACE},
   {"TEXT_UI_FONT", GENERAL_INTERFACE}, {"TEXT_UI_RENDER_SCALE", GENERAL_INTERFACE}, {"TEXT_STATS_FONT_SIZE_D3F8BC0C", GENERAL_INTERFACE},
   {"TEXT_LEADERBOARD_FONT_SIZE_CA193125", GENERAL_INTERFACE}, {"TEXT_NAMES_FONT_SIZE_60B6D42A", GENERAL_INTERFACE},
   {"TEXT_SHOW_SNAKE_SCORES_E3000612", GENERAL_INTERFACE}, {"TEXT_UNIFORM_NICK_COLOR_2F58D823", GENERAL_INTERFACE},
   {"TEXT_MINIMAP_SIZE_4EF6DC8F", GENERAL_INTERFACE}, {"TEXT_CLASSIC_MINIMAP", GENERAL_INTERFACE}, {"TEXT_ALWAYS_SHOW_HOTKEYS", GENERAL_INTERFACE},
   {"TEXT_UI_UPDATE_RATE_9F3DCFEC", GENERAL_INTERFACE}, {"TEXT_PERF_GRAPH", GENERAL_INTERFACE},
-  {"TEXT_VSYNC_052810DA", GENERAL_DISPLAY}, {"TEXT_RESOLUTION_SCALE_F3931361", GENERAL_DISPLAY}, {"TEXT_SMOOTH_ZOOM_F6E641CA", GENERAL_DISPLAY},
+#ifndef __ANDROID__
+  {"TEXT_VSYNC_052810DA", GENERAL_DISPLAY},
+#else
+  {"TEXT_MOBILE_REFRESH_RATE", GENERAL_MOBILE}, {"TEXT_MOBILE_SOCIAL_BUTTON_SCALE", GENERAL_MOBILE},
+#endif
+  {"TEXT_RESOLUTION_SCALE_F3931361", GENERAL_DISPLAY}, {"TEXT_SMOOTH_ZOOM_F6E641CA", GENERAL_DISPLAY},
   {"TEXT_ZOOM_STEP_99C6C921", GENERAL_DISPLAY}, {"TEXT_DISABLE_ZOOM", GENERAL_DISPLAY},
   {"TEXT_MAIN_MENU_BACKGROUND_LABEL", GENERAL_BACKGROUNDS}, {"TEXT_GAME_BACKGROUND_LABEL", GENERAL_BACKGROUNDS}, {"TEXT_BORDER_COLOR_A55532CE", GENERAL_DISPLAY}, {"TEXT_MAP_CENTER_CIRCLE",GENERAL_DISPLAY},
 #ifdef __ANDROID__
-  {"TEXT_TOUCH_CONTROLS", GENERAL_CONTROLS}, {"TEXT_TOUCH_STEERING", GENERAL_CONTROLS}, {"TEXT_TOUCH_SIZE", GENERAL_CONTROLS}, {"TEXT_TOUCH_BOOST", GENERAL_CONTROLS}, {"TEXT_TOUCH_ZOOM", GENERAL_CONTROLS}, {"TEXT_TOUCH_OPACITY", GENERAL_CONTROLS}, {"TEXT_TOUCH_PLACE", GENERAL_CONTROLS}, {"TEXT_TOUCH_LASER", GENERAL_CONTROLS}, {"TEXT_TOUCH_CROSSHAIR", GENERAL_CONTROLS},
+  {"TEXT_TOUCH_CONTROLS", GENERAL_MOBILE}, {"TEXT_TOUCH_STEERING", GENERAL_MOBILE}, {"TEXT_TOUCH_SIZE", GENERAL_MOBILE}, {"TEXT_TOUCH_BOOST", GENERAL_MOBILE}, {"TEXT_TOUCH_ZOOM", GENERAL_MOBILE}, {"TEXT_TOUCH_OPACITY", GENERAL_MOBILE}, {"TEXT_TOUCH_PLACE", GENERAL_MOBILE}, {"TEXT_TOUCH_BUTTON_SHAPES", GENERAL_MOBILE}, {"TEXT_TOUCH_LASER", GENERAL_MOBILE}, {"TEXT_TOUCH_CROSSHAIR", GENERAL_MOBILE},
 #endif
   {"TEXT_INSTANT_RESTART_A083EDB4", GENERAL_CONTROLS}, {"TEXT_RESTART_WITH_RIGHT_CLICK_7D1B957B", GENERAL_CONTROLS},
   {"TEXT_QUIT_WITH_MIDDLE_CLICK_B861D3A5", GENERAL_CONTROLS}, {"TEXT_REVERSE_STEERING", GENERAL_CONTROLS}, {"TEXT_SIGNAL_MENU_STYLE", GENERAL_CONTROLS},
@@ -1163,7 +1273,11 @@ static int search_results(user_settings* usrs, settings_nav_item* items, int roo
   bool page_added = false;
   for (int k = 1; k < GENERAL_KINDS; k++) {
     bool kind_added = false;
-    if ((k == GENERAL_PRESETS || k == GENERAL_SOCIAL_THEME) && search_matches(LocalizeText(general_kind_names[k]), query)) {
+    if ((k == GENERAL_PRESETS || k == GENERAL_SOCIAL_THEME
+#ifdef __ANDROID__
+         || k == GENERAL_MOBILE
+#endif
+         ) && search_matches(LocalizeText(general_kind_names[k]), query)) {
       if (!page_added) { ADD("TEXT_SETTINGS_NAV_GENERAL", 0, PAGE_GENERAL, 0, NULL, false); page_added = true; }
       ADD(general_kind_names[k], 1, PAGE_GENERAL, k, NULL, false);
     }
@@ -1188,7 +1302,7 @@ static int search_results(user_settings* usrs, settings_nav_item* items, int roo
   // The hotkeys: the numbered ones by the descriptions they were saved with, then the rest.
   page_added = false;
   static const char* const other_hotkeys[] = {"TEXT_CONFIGURE_GAME_ACTIONS","TEXT_HEAD_MARKER_1C233112", "TEXT_CHATS_EF5B4049", "TEXT_HOTKEY_SAVE_THAT",
-                                              "TEXT_HOTKEY_CLAN_SIGNALS", "TEXT_HOTKEY_CLONE_SKIN", "TEXT_HOTKEY_RECORDING", "TEXT_HOTKEY_REVERSE_STEERING"};
+                                              "TEXT_HOTKEY_CLAN_SIGNALS", "TEXT_HOTKEY_CLONE_SKIN", "TEXT_HOTKEY_RECORDING", "TEXT_HOTKEY_REVERSE_STEERING", "TEXT_INTERACTION"};
   int hotkeys = touch_controls_keyboard() ? NUM_HOTKEYS + (int)(sizeof(other_hotkeys) / sizeof(other_hotkeys[0])) : 0;
   for (int h = 0; h < hotkeys; h++) {
     const char* text = h < NUM_HOTKEYS ? LocalizeLegacyText(usrs->hotkeys[h].description) : LocalizeText(other_hotkeys[h - NUM_HOTKEYS]);
@@ -1283,8 +1397,16 @@ static void settings_sidebar(user_settings* usrs, float width, float height, boo
     else {
       items[count++] = (settings_nav_item){"TEXT_SETTINGS_NAV_GENERAL", 0, PAGE_GENERAL, -1};
       if (settings_page == PAGE_GENERAL)
-        for (int k = 0; k < GENERAL_KINDS; k++) items[count++] = (settings_nav_item){general_kind_names[k], 1, PAGE_GENERAL, k};
-      items[count++] = (settings_nav_item){"TEXT_SETTINGS_NAV_GAMEPLAY", 0, PAGE_GAMEPLAY, -1};
+        for (int k = 0; k < GENERAL_KINDS; k++) {
+#ifndef __ANDROID__
+          if (k == GENERAL_MOBILE) continue;
+#endif
+          items[count++] = (settings_nav_item){general_kind_names[k], 1, PAGE_GENERAL, k};
+        }
+#ifdef __ANDROID__
+      if (igGetMainViewport()->Size.x >= igGetMainViewport()->Size.y)
+#endif
+        items[count++] = (settings_nav_item){"TEXT_SETTINGS_NAV_GAMEPLAY", 0, PAGE_GAMEPLAY, -1};
       if (settings_page == PAGE_GAMEPLAY)
         for (int k = 0; k < MODE_KINDS; k++) items[count++] = (settings_nav_item){mode_kind_names[k], 1, PAGE_GAMEPLAY, k};
       for (int m = 0; m < 2; m++) {
@@ -1495,6 +1617,7 @@ static bool name_list_popup(const char* id, const char* title_key, const char* h
   return saved;
 }
 // reserve: room kept free at the left (narrow windows: the Back button stands there).
+#ifndef __ANDROID__
 static void settings_fps_budget(const user_settings* s,int width,int height,float reserve){
  ImVec2 room;igGetContentRegionAvail(&room);room.x-=reserve;float total=fminf(680,room.x);float left=igGetCursorPosX()+reserve+fmaxf(0,(room.x-total)*.5f);igSetCursorPosX(left);
  const char* title=LocalizeText("TEXT_SETTINGS_FPS_BUDGET");igTextUnformatted(title,NULL);if(!setting_seen("TEXT_SETTINGS_FPS_BUDGET")){ImVec2 at;igGetItemRectMax(&at);ui_settings_new_bubble_for(at.x+8,at.y-igGetTextLineHeight(),igGetTextLineHeight(), "TEXT_SETTINGS_FPS_BUDGET");}if(igIsItemClicked(0))setting_mark_seen("TEXT_SETTINGS_FPS_BUDGET");
@@ -1502,25 +1625,104 @@ static void settings_fps_budget(const user_settings* s,int width,int height,floa
  int selected=settings_page==PAGE_NORMAL?0:settings_page==PAGE_ASSIST?1:-1;
  int bars=mixed?2:1;float each=mixed?(total-16)*.5f:total;
  settings_cost costs[2]={settings_cost_estimate(s,0,width,height),settings_cost_estimate(s,1,width,height)};
+ float cpu_ms[2],gpu_ms[2];int countdown=settings_fps_read(cpu_ms,gpu_ms);
+ bool measured[2]={gpu_ms[0]>0,gpu_ms[1]>0};
  for(int bar=0;bar<bars;bar++){
   int mode=mixed?bar:selected;settings_cost cost;float fps;const char* name;
-  if(mode>=0){cost=costs[mode];fps=settings_cost_fps(cost);name=LocalizeText(mode?"TEXT_REVERSE_STEERING_ASSIST":"TEXT_REVERSE_STEERING_NORMAL");}
+  bool sampled=mode>=0?measured[mode]:measured[0]&&measured[1];
+  if(mode>=0){
+   cost=costs[mode];
+   if(sampled){cost.cpu_ms=cpu_ms[mode];cost.gpu_ms=gpu_ms[mode];}
+   fps=settings_cost_fps(cost);name=LocalizeText(mode?"TEXT_REVERSE_STEERING_ASSIST":"TEXT_REVERSE_STEERING_NORMAL");
+  }
   else{
    // The overview reports the arithmetic mean of the two FPS estimates; average
    // work figures in its tooltip too, without changing either mode's cost model.
    settings_cost a=costs[0],b=costs[1];
+   if(sampled){a.cpu_ms=cpu_ms[0];a.gpu_ms=gpu_ms[0];b.cpu_ms=cpu_ms[1];b.gpu_ms=gpu_ms[1];}
    cost=(settings_cost){.cpu_ms=(a.cpu_ms+b.cpu_ms)*.5f,.gpu_ms=(a.gpu_ms+b.gpu_ms)*.5f,.base=(a.base+b.base)*.5f,.snakes=(a.snakes+b.snakes)*.5f,.effects=(a.effects+b.effects)*.5f,.food=(a.food+b.food)*.5f,.background=(a.background+b.background)*.5f};
    fps=(settings_cost_fps(a)+settings_cost_fps(b))*.5f;name=LocalizeText("TEXT_SETTINGS_FPS_AVERAGE");
   }
-  if(bar)igSameLine(0,16);else igSetCursorPosX(left);char label[120];snprintf(label,sizeof(label),"%s: %.0f / 1000 FPS",name,fps);
-  igPushStyleColor_Vec4(ImGuiCol_PlotHistogram,fps>=500?(ImVec4){.2f,.7f,.4f,1}:fps>=200?(ImVec4){.85f,.65f,.2f,1}:(ImVec4){.8f,.3f,.25f,1});igProgressBar(fminf(1,fps/1000),(ImVec2){each,igGetFrameHeight()},label);igPopStyleColor(1);
-  if(igIsItemClicked(0))setting_mark_seen("TEXT_SETTINGS_FPS_BUDGET");if(igIsItemHovered(0)){igSetTooltip(LocalizeText("TEXT_SETTINGS_FPS_BUDGET_HINT"),cost.cpu_ms,cost.gpu_ms,cost.snakes,cost.effects,cost.food,cost.background);}
+  if(bar)igSameLine(0,16);else igSetCursorPosX(left);char label[120];
+  if(countdown)snprintf(label,sizeof(label),LocalizeText("TEXT_SETTINGS_FPS_ESTIMATING"),countdown);
+  else snprintf(label,sizeof(label),"%s: %.0f / 1000 FPS",name,fps);
+  igPushStyleColor_Vec4(ImGuiCol_PlotHistogram,countdown?(ImVec4){.28f,.58f,.9f,1}:fps>=500?(ImVec4){.2f,.7f,.4f,1}:fps>=200?(ImVec4){.85f,.65f,.2f,1}:(ImVec4){.8f,.3f,.25f,1});
+  igProgressBar(countdown?-(float)igGetTime():fminf(1,fps/1000),(ImVec2){each,igGetFrameHeight()},label);igPopStyleColor(1);
+  if(igIsItemClicked(0))setting_mark_seen("TEXT_SETTINGS_FPS_BUDGET");
+  if(igIsItemHovered(0)&&!countdown){
+   if(sampled)igSetTooltip(LocalizeText("TEXT_SETTINGS_FPS_MEASURED_HINT"),cost.cpu_ms,cost.gpu_ms);
+   else igSetTooltip(LocalizeText("TEXT_SETTINGS_FPS_BUDGET_HINT"),cost.cpu_ms,cost.gpu_ms,cost.snakes,cost.effects,cost.food,cost.background);
+  }
  }igSpacing();
 }
+#endif
 #include "head_marker_features.inc"
 
 #include "hotkey_keyboard.inc"
+#include "interaction_settings.inc"
 #include "game_actions.inc"
+
+#ifdef __ANDROID__
+static void mobile_refresh_label(char* label, size_t size, float rate) {
+  rate = roundf(rate * 100) / 100;
+  snprintf(label, size, rate == floorf(rate) ? "%.0f Hz" : "%.2f Hz", rate);
+}
+static void mobile_refresh_setting(user_settings* usrs) {
+  const char* key = "TEXT_MOBILE_REFRESH_RATE";
+  setting_row(); setting_label(key); setting_control();
+
+  float selected = usrs->mobile_refresh_rate;
+  bool custom = usrs->mobile_refresh_custom;
+  const float active = android_port_current_refresh_rate();
+  const char* text = LocalizeText(custom ? "TEXT_CUSTOM_494CA78F" : "TEXT_AUTO_2208FB18");
+  char label[32];
+  if (!custom && selected > 0) { mobile_refresh_label(label, sizeof(label), selected); text = label; }
+  igSetNextItemWidth(-1);
+  if (igBeginCombo("##mobile_refresh_rate", text, 0)) {
+    if (igSelectable_Bool(LocalizeText("TEXT_AUTO_2208FB18"), selected == 0, 0, (ImVec2){0,0})) {
+      selected = 0; custom = false;
+    }
+    float* rates;
+    int count = android_port_refresh_rates(&rates);
+    for (int i = 0; i < count; i++) {
+      mobile_refresh_label(label, sizeof(label), rates[i]);
+      igPushID_Int(i);
+      if (igSelectable_Bool(label, !custom && selected == rates[i], 0, (ImVec2){0,0})) {
+        selected = rates[i]; custom = false;
+      }
+      igPopID();
+    }
+    free(rates);
+    if (igSelectable_Bool(LocalizeText("TEXT_CUSTOM_494CA78F"), custom, 0, (ImVec2){0,0})) {
+      custom = true;
+      if (selected == 0) selected = active > 0 ? active : 60;
+    }
+    igEndCombo();
+  }
+  if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_MOBILE_REFRESH_RATE_TIP"));
+
+  static float draft;
+  static int last_edit_frame = -1;
+  if (custom) {
+    int frame = igGetFrameCount();
+    if (last_edit_frame != frame - 1) draft = selected;
+    igSetNextItemWidth(-1);
+    igInputFloat("##custom_mobile_refresh_rate", &draft, 0, 0, "%.3f Hz", 0);
+    if (igIsItemActive()) last_edit_frame = frame;
+    if (igIsItemDeactivatedAfterEdit() && isfinite(draft)) selected = fminf(1000, fmaxf(1, draft));
+  }
+  if (custom != usrs->mobile_refresh_custom || selected != usrs->mobile_refresh_rate) {
+    usrs->mobile_refresh_rate = selected;
+    usrs->mobile_refresh_custom = custom;
+    ui_settings_mark_seen(key);
+    save_user_settings(usrs);
+  }
+  if (active > 0) {
+    mobile_refresh_label(label, sizeof(label), active);
+    igTextDisabled(LocalizeText("TEXT_MOBILE_REFRESH_RATE_ACTIVE"), label);
+  }
+}
+#endif
 // The tour of the settings page (ui/tour.c): the page, the language, how to find things, and the two game modes.
 static const tour_step settings_tour[] = {
   {"welcome", "TEXT_TOUR_SETTINGS_WELCOME", "TEXT_TOUR_SETTINGS_WELCOME_BODY", {NULL}},
@@ -1555,10 +1757,19 @@ void ui_settings(tenv* env) {
   int preset_preview_requested = -1;
   int preset_benchmark_requested = -1;
   bool stacked=settings_stacked(ctx);
+#ifdef __ANDROID__
+  bool portrait = ctx->size[1] > ctx->size[0];
+  if (portrait && settings_page == PAGE_GAMEPLAY) settings_page = PAGE_NORMAL + !!usrs->hotkeys[HOTKEY_ASSIST].active;
+#endif
   // Narrow windows: the bottom row's six buttons share the width evenly.
   float row_button=stacked?floorf((ctx->size[0]-style->WindowPadding.x*2-style->ItemSpacing.x*5)/6):0;
 #define ROW_X(k) (style->WindowPadding.x+(k)*(row_button+style->ItemSpacing.x))
+#ifdef __ANDROID__
+  // Leave a row for Back above the settings navigation.
+  igDummy((ImVec2){0,igGetFrameHeight()+style->WindowPadding.y});
+#else
   {ImVec2 top_room;igGetContentRegionAvail(&top_room);settings_fps_budget(usrs,ctx->size[0],ctx->size[1],stacked?fminf(220,top_room.x*.5f)+12:0);}
+#endif
   float frame_height = igGetFrameHeight();
   // The sidebar and the page beside it take the whole height above the bottom row.
   float child_window_height =
@@ -1610,6 +1821,9 @@ void ui_settings(tenv* env) {
   if (stacked) { child_window_height -= sidebar_height + igGetStyle()->ItemSpacing.y; } else igSameLine(0, 10);
   if (ui_social_begin_child("##settings_content", (ImVec2){0, child_window_height}, ImGuiChildFlags_None,
                        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+#ifdef __ANDROID__
+    if (portrait && settings_page == PAGE_GAMEPLAY) settings_page = PAGE_NORMAL + !!usrs->hotkeys[HOTKEY_ASSIST].active;
+#endif
     int page = settings_page, i = page - PAGE_NORMAL;
     bool single = page == PAGE_NORMAL || page == PAGE_ASSIST, both = page == PAGE_GAMEPLAY, gameplay = single || both;
     int shown = page == PAGE_GENERAL ? general_kind : gameplay ? mode_kind : 0;
@@ -1730,6 +1944,12 @@ void ui_settings(tenv* env) {
             igBeginDisabled(!ui_game_layout_available(env));
             if (igButton(LocalizeLabel("TEXT_LAYOUT_OPEN"), (ImVec2){-1, 0})) ui_game_layout_open(env, NULL);
             igEndDisabled();
+            interaction_configure_row(usrs);
+#ifdef __ANDROID__
+            setting_row(); setting_label("TEXT_TOUCH_PLACE"); setting_control();
+            if (igButton(LocalizeLabel("TEXT_TOUCH_PLACE_OPEN"), (ImVec2){-1, 0})) touch_controls_edit_open(env);
+            touch_controls_editor(env);
+#endif
             setting_row(); setting_label("TEXT_TOP_TEN_TITLE_LABEL"); setting_control();
             igSetNextItemWidth(-1);igInputText("##leaderboard_heading",usrs->leaderboard_heading,sizeof(usrs->leaderboard_heading),0,NULL,NULL);
             setting_row(); setting_label("TEXT_CURSOR_SIZE_4F44D7A3"); setting_control();
@@ -1846,11 +2066,13 @@ void ui_settings(tenv* env) {
             settings_kind_end();
           }
           if (settings_kind(GENERAL_DISPLAY, shown, "TEXT_SETTINGS_KIND_DISPLAY_ZOOM", false)) {
+#ifndef __ANDROID__
             setting_row(); setting_label("TEXT_VSYNC_052810DA"); setting_control();
             if (igCheckbox("##vsync", &usrs->vsync)) {
               env->config.vsync = usrs->vsync;
               twindow_request_refresh(env->wnd);
             }
+#endif
             setting_row(); setting_label("TEXT_RESOLUTION_SCALE_F3931361"); setting_control();
       bool resolution_changed = igCheckbox(LocalizeLabel("TEXT_AUTO_2208FB18"),
                                            &usrs->resolution_auto);
@@ -1858,6 +2080,9 @@ void ui_settings(tenv* env) {
       igBeginDisabled(usrs->resolution_auto);
       igSetNextItemWidth(-1);
       float resolution_percent = usrs->resolution_scale * 100.0f;
+#ifdef __ANDROID__
+      if (usrs->resolution_auto) resolution_percent = ui_viewport_auto_scale() * 100.0f;
+#endif
       if (igSliderFloat("##resolution scale", &resolution_percent, 10.0f,
                         200.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
         usrs->resolution_scale = resolution_percent / 100.0f;
@@ -1904,10 +2129,13 @@ void ui_settings(tenv* env) {
             if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_GAME_BACKGROUND_HINT"));
             settings_kind_end();
           }
-          if (settings_kind(GENERAL_CONTROLS, shown, "TEXT_SETTINGS_KIND_CONTROLS", false)) {
 #ifdef __ANDROID__
-            // Touch controls (pc-port/android_touch.c): first under Controls on a phone, where they matter most.
-            {setting_row();setting_label("TEXT_TOUCH_CONTROLS");if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_CONTROLS_TIP"));
+          if (shown == GENERAL_MOBILE && settings_kind(GENERAL_MOBILE, shown, "TEXT_SETTINGS_KIND_MOBILE", false)) {
+            mobile_refresh_setting(usrs);
+            setting_row();setting_label("TEXT_MOBILE_SOCIAL_BUTTON_SCALE");setting_control();igSetNextItemWidth(-1);
+            if(igSliderInt("##mobile_social_button_scale",&usrs->mobile_social_button_scale,100,500,"%d%%",ImGuiSliderFlags_AlwaysClamp))
+              ui_settings_mark_seen("TEXT_MOBILE_SOCIAL_BUTTON_SCALE");
+            if(igIsItemDeactivatedAfterEdit())save_user_settings(usrs);
             setting_row();setting_label_keyed("TOUCH_STEERING",LocalizeText("TEXT_TOUCH_STEERING"));setting_control();igSetNextItemWidth(-1);
             const char* steer[TOUCH_STEERS]={LocalizeText("TEXT_TOUCH_STEER_FLOATING"),LocalizeText("TEXT_TOUCH_STEER_FIXED"),LocalizeText("TEXT_TOUCH_STEER_FINGER")};
             igCombo_Str_arr("##touch_steer",&usrs->touch_steer,steer,TOUCH_STEERS,-1);
@@ -1923,15 +2151,45 @@ void ui_settings(tenv* env) {
             setting_row();setting_label_keyed("TOUCH_OPACITY",LocalizeText("TEXT_TOUCH_OPACITY"));setting_control();igSetNextItemWidth(-1);
             igSliderInt("##touch_opacity",&usrs->touch_opacity,20,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
             // Where the joystick and the buttons sit, dragged in a window of their own (pc-port/android_touch.c).
-            setting_row();setting_label_keyed("TOUCH_PLACE",LocalizeText("TEXT_TOUCH_PLACE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_PLACE_TIP"));setting_control();
+            setting_row();setting_label_keyed(setting_seen("TEXT_SETTINGS_KIND_MOBILE") ? "TOUCH_ZOOM_INDEPENDENT" : "TEXT_TOUCH_PLACE", LocalizeText("TEXT_TOUCH_PLACE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_PLACE_TIP"));setting_control();
             if(igButton(LocalizeLabel("TEXT_TOUCH_PLACE_OPEN"),(ImVec2){-1,0}))touch_controls_edit_open(env);
+            setting_row();
+            setting_label("TEXT_TOUCH_BUTTON_SHAPES");
+            setting_control();
+            bool open_shapes = igButton(LocalizeLabel("TEXT_TOUCH_BUTTON_SHAPES_EDIT"), (ImVec2){-1, 0});
             // The laser and the crosshair per mode. With no mouse to aim they point a little ahead of the snake.
             setting_row();setting_label_keyed("TOUCH_LASER",LocalizeText("TEXT_TOUCH_LASER"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_LASER_TIP"));setting_control();
-            igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_NORMAL"),&usrs->touch_laser[0]);igSameLine(0,16);igPushID_Str("laser_assist");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_ASSIST"),&usrs->touch_laser[1]);igPopID();
+            int first_mode = 0, mode_count = 2;
+            if (portrait) {
+              static int mobile_mode = -1;
+              if (mobile_mode < 0) mobile_mode = !!usrs->hotkeys[HOTKEY_ASSIST].active;
+              const char* modes[] = {LocalizeText(mode_names[0]), LocalizeText(mode_names[1])};
+              igSetNextItemWidth(-1);
+              igCombo_Str_arr("##mobile_mode", &mobile_mode, modes, 2, -1);
+              first_mode = mobile_mode;
+              mode_count = 1;
+            }
+            for (int m = first_mode; m < first_mode + mode_count; m++) {
+              if (m != first_mode) igSameLine(0, 16);
+              igPushID_Int(m);
+              igCheckbox(LocalizeLabel(mode_names[m]), &usrs->touch_laser[m]);
+              igPopID();
+            }
             setting_row();setting_label_keyed("TOUCH_CROSSHAIR",LocalizeText("TEXT_TOUCH_CROSSHAIR"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOUCH_CROSSHAIR_TIP"));setting_control();
-            igPushID_Str("crosshair_normal");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_NORMAL"),&usrs->modes[0].show_crosshair);igPopID();igSameLine(0,16);igPushID_Str("crosshair_assist");igCheckbox(LocalizeLabel("TEXT_SETTINGS_MODE_ASSIST"),&usrs->modes[1].show_crosshair);igPopID();}
+            igPushID_Str("mobile_crosshair");
+            for (int m = first_mode; m < first_mode + mode_count; m++) {
+              if (m != first_mode) igSameLine(0, 16);
+              igPushID_Int(m);
+              igCheckbox(LocalizeLabel(mode_names[m]), &usrs->modes[m].show_crosshair);
+              igPopID();
+            }
+            igPopID();
+            settings_kind_end();
+            touch_controls_shape_editor(env, open_shapes);
             touch_controls_editor(env);
+          }
 #endif
+          if (settings_kind(GENERAL_CONTROLS, shown, "TEXT_SETTINGS_KIND_CONTROLS", false)) {
             // How the Clan Signals menu looks (a later addition, its own New bubble), with a live preview. First under
             // Controls (2026-11-23: it sat under the Clan Signals hotkey before, where nobody found it).
             if(general_setting_shown(usrs,"TEXT_SIGNAL_MENU_STYLE")){setting_row();setting_label_keyed("SIGNAL_MENU_STYLE",LocalizeText("TEXT_SIGNAL_MENU_STYLE"));if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_SIGNAL_MENU_STYLE_TIP"));
@@ -2080,6 +2338,7 @@ void ui_settings(tenv* env) {
         } else {
     if (igBeginTable("field:value", 2, ImGuiTableFlags_None, (ImVec2){}, 0)) {
       setting_row();setting_label("TEXT_CONFIGURE_GAME_ACTIONS");setting_control();if(igButton(LocalizeLabel("TEXT_GAME_ACTIONS_CONFIGURE"),(ImVec2){-1,0}))game_actions_begin(usrs);
+      interaction_hotkey_row(usrs);
       for (int i = 0; i < NUM_HOTKEYS; i++) {
         hotkey* hk = usrs->hotkeys + i;
         setting_row();
@@ -2119,7 +2378,7 @@ void ui_settings(tenv* env) {
         for(int e=0;e<EXTRA;e++){
           igPushID_Int(1000+e);setting_row();setting_label(names[e]);
           // Clone Skin and Recording are VIP settings: the VIP diamond sits beside their labels.
-          if(e>=2){bool hovered=igIsItemHovered(0);float gem=igGetFontSize()*.85f;igSameLine(0,6);ImVec2 at;igGetCursorScreenPos(&at);ui_social_vip_icon(at.x,at.y+(igGetFrameHeight()-gem)*.5f,gem);igDummy((ImVec2){gem,gem});
+          if(e>=2){bool hovered=igIsItemHovered(0);float gem=igGetFontSize()*.85f;igSameLine(0,6);ImVec2 at;igGetCursorScreenPos(&at);ui_social_vip_icon(at.x,at.y+(igGetFrameHeight()-gem)*.5f,gem,1);igDummy((ImVec2){gem,gem});
             if(hovered||igIsItemHovered(0))igSetTooltip("%s",LocalizeText(e==2?"TEXT_HOTKEY_CLONE_SKIN_HINT":"TEXT_HOTKEY_RECORDING_HINT"));}
           // Save That is for verified accounts.
           else if(e==0&&igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_HOTKEY_SAVE_THAT_HINT"));

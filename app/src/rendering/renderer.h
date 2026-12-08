@@ -120,7 +120,7 @@ bool renderer_set_background(renderer* r, tcontext* ctx, const char* filename);
 bool renderer_set_background_generated(renderer* r, tcontext* ctx, int w, int h);
 void renderer_upload_background(renderer* r, tcontext* ctx, const uint8_t* rgba);
 // Once a frame while in a game: an animated game background's frame due now onto its texture.
-void renderer_update_background(renderer* r, tcontext* ctx);
+bool renderer_update_background(renderer* r, tcontext* ctx);
 // The image in filename (its alpha is the shape) is what the Custom food shader draws; NULL for none.
 // Returns whether the shape is now the one drawn.
 bool renderer_set_food_shape(renderer* r, tcontext* ctx, const char* filename);

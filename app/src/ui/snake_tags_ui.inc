@@ -94,12 +94,12 @@ static void tag_picture_at(const social_snake_tag* tag,ImVec2 pos,float side){
 static void tag_picture(const social_snake_tag* tag,float side){ImVec2 pos;igGetCursorScreenPos(&pos);tag_picture_at(tag,pos,side);igDummy((ImVec2){side,side});}
 // A snake going to the right, its body `body` wide and swaying in a wave, with the tag on its rope as the
 // three settings make it hang. It wears the skin the player has chosen for their own snake, and its eyes
-// follow the cursor when Snake Preview Eyes is on.
+// follow their target when Snake Preview Eyes is on.
 // The picture is drawn pixel by pixel, so that one still being edited shows as it is.
 static int preview_decode(const game_data* data,const char* code,int* colors,int limit);
 static void tag_look_preview(const uint32_t* pixels,const int* look,float width,float body){
  ImVec2 at;igGetCursorScreenPos(&at);float height=fmaxf(body*3.4f,body*1.5f*look[1]/100.f*1.45f+12)+body*.56f;
- if(social_env){const user_settings* own=&social_env->usr->usrs;skin_preview_spec spec={.code=own->skin_code,.default_skin=own->custom_skin?-1:own->default_skin,.accessory=own->accessory,.parts=80,.follow_eyes=own->preview_eyes,.tag=pixels,.tag_rotation=look[0],.tag_scale=look[1]/100.f,.tag_distance=look[2]/10.f,.rope=0xdbe673};
+ if(social_env){const user_settings* own=&social_env->usr->usrs;skin_preview_spec spec={.code=own->skin_code,.default_skin=own->custom_skin?-1:own->default_skin,.accessory=own->accessory,.parts=80,.follow_eyes=own->preview_eyes,.social=true,.tag=pixels,.tag_rotation=look[0],.tag_scale=look[1]/100.f,.tag_distance=look[2]/10.f,.rope=0xdbe673};
   skin_preview_draw(social_env,skin_preview_texture(social_env,&preview_atlas),igGetWindowDrawList(),at,width,height,body,&spec);
  }igDummy((ImVec2){width,height});
 }
@@ -778,42 +778,51 @@ static void draw_snake_tags(void){
     if(igButton(back_label,(ImVec2){action_width(back_text)+32,0}))tags_open=false;igSameLine(0,12);igAlignTextToFramePadding();igText("%s",LocalizeText("TEXT_TAG_WINDOW"));
     if(!ui_social_game_keyboard_captured()&&igIsKeyPressed_Bool(ImGuiKey_Escape,false))tags_open=false;
     igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_TAG_WINDOW_HINT"));igPopTextWrapPos();igSeparator();
-    // The sidebar.
     bool admin=me->community_role>=2;if(tags_section==TAGS_SECTION_REVIEW&&!admin)tags_section=TAGS_SECTION_MINE;
     bool saved_new=!ui_settings_seen("TEXT_TAG_TAB_SAVED");
-    ImVec2 room,saved_size;
-    igGetContentRegionAvail(&room);
-    igCalcTextSize(&saved_size,LocalizeText("TEXT_TAG_TAB_SAVED"),NULL,false,-1);
+    const char* keys[]={"TEXT_TAG_TAB_MINE","TEXT_TAG_TAB_SAVED","TEXT_TAG_TAB_REPO","TEXT_TAG_TAB_NTL","TEXT_TAG_TAB_REVIEW"};
+    const ImWchar icons[]={0xe9ce,0xe9d9,0xe92e,0xe9d9,0xea10};
+    ImVec2 room,nav_low,nav_high;igGetContentRegionAvail(&room);
+    bool dropdown=false;
+#ifdef __ANDROID__
+    dropdown=v->WorkSize.y>v->WorkSize.x;
+#endif
+    ImVec2 saved_size;igCalcTextSize(&saved_size,LocalizeText(keys[TAGS_SECTION_SAVED]),NULL,false,-1);
     const float sidebar=fmaxf(230,2*ui_social_window_padding(igGetStyle()->WindowPadding).x+saved_size.x+62+
         (saved_new?ui_settings_new_bubble_width()+8:0));
-    ui_social_begin_child("##tags_sidebar",(ImVec2){sidebar,room.y},ImGuiChildFlags_Borders,0);
-    {
-      ui_settings_social_logo();
-      ImVec2 nav_room;
-      igGetContentRegionAvail(&nav_room);
+    bool nav_visible=dropdown?social_section_dropdown("##tag_sections",LocalizeText(keys[tags_section]),&nav_low,&nav_high):
+        ui_social_begin_child("##tags_sidebar",(ImVec2){sidebar,room.y},ImGuiChildFlags_Borders,0);
+    if(nav_visible){
+      if(!dropdown)ui_settings_social_logo();
+      ImVec2 nav_room;igGetContentRegionAvail(&nav_room);
       const float width=nav_room.x,button_height=igGetFrameHeight()*1.35f;
       const int button_count=admin?5:4;
       const float group_height=button_count*button_height+(button_count-1)*igGetStyle()->ItemSpacing.y;
-      igSetCursorPosY(igGetCursorPosY()+fmaxf(0,(nav_room.y-group_height)*.5f));
-      ImVec2 at;
-      igGetCursorScreenPos(&at);
-      char mine[96],saved_tab[96],repo[96],ntl[96],review[96];int waiting=admin?tag_review_count(d):0;
-      snprintf(mine,sizeof(mine),"%s##tags_mine",LocalizeText("TEXT_TAG_TAB_MINE"));snprintf(repo,sizeof(repo),"%s##tags_repo",LocalizeText("TEXT_TAG_TAB_REPO"));snprintf(ntl,sizeof(ntl),"%s##tags_ntl",LocalizeText("TEXT_TAG_TAB_NTL"));
-      if(waiting)snprintf(review,sizeof(review),"%s (%d)##tags_review",LocalizeText("TEXT_TAG_TAB_REVIEW"),waiting);else snprintf(review,sizeof(review),"%s##tags_review",LocalizeText("TEXT_TAG_TAB_REVIEW"));
-      if(tags_section_item(mine,0xe9ce,tags_section==TAGS_SECTION_MINE,width,button_height))tags_section=TAGS_SECTION_MINE;
-      snprintf(saved_tab,sizeof(saved_tab),"%s##tags_saved",LocalizeText("TEXT_TAG_TAB_SAVED"));
-      if(tags_section_item(saved_tab,0xe9d9,tags_section==TAGS_SECTION_SAVED,width,button_height))tags_section=TAGS_SECTION_SAVED;
-      if(saved_new){
-        ImVec2 low,high;
-        igGetItemRectMin(&low);igGetItemRectMax(&high);
-        float tall=igGetTextLineHeight();
-        ui_settings_new_bubble_for(high.x-ui_settings_new_bubble_width()-6,low.y+(high.y-low.y-tall)*.5f,tall,"TEXT_TAG_TAB_SAVED");
+      if(!dropdown)igSetCursorPosY(igGetCursorPosY()+fmaxf(0,(nav_room.y-group_height)*.5f));
+      ImVec2 at;igGetCursorScreenPos(&at);
+      int waiting=admin?tag_review_count(d):0;
+      for(int section=0;section<button_count;section++){
+        char label[128];const char* name=LocalizeText(keys[section]);
+        if(section==TAGS_SECTION_REVIEW&&waiting)snprintf(label,sizeof(label),"%s (%d)###tag_section_%d",name,waiting,section);
+        else snprintf(label,sizeof(label),"%s###tag_section_%d",name,section);
+        if(tags_section_item(label,icons[section],tags_section==section,width,button_height)){
+          tags_section=section;
+          if(dropdown)igCloseCurrentPopup();
+        }
+        if(section==TAGS_SECTION_SAVED&&saved_new){
+          ImVec2 low,high;igGetItemRectMin(&low);igGetItemRectMax(&high);
+          float tall=igGetTextLineHeight();
+          ui_settings_new_bubble_for(high.x-ui_settings_new_bubble_width()-6,low.y+(high.y-low.y-tall)*.5f,tall,keys[section]);
+        }
       }
-      if(tags_section_item(repo,0xe92e,tags_section==TAGS_SECTION_REPO,width,button_height))tags_section=TAGS_SECTION_REPO;
-      if(tags_section_item(ntl,0xe9d9,tags_section==TAGS_SECTION_NTL,width,button_height))tags_section=TAGS_SECTION_NTL;
-      if(admin&&tags_section_item(review,0xea10,tags_section==TAGS_SECTION_REVIEW,width,button_height))tags_section=TAGS_SECTION_REVIEW;
-      ImVec2 end;igGetCursorScreenPos(&end);tour_target_rect("tags.tabs",at,(ImVec2){at.x+width,end.y});}
-    igEndChild();igSameLine(0,12);
+      if(!dropdown){ImVec2 end;igGetCursorScreenPos(&end);tour_target_rect("tags.tabs",at,(ImVec2){at.x+width,end.y});}
+    }
+    if(dropdown){
+      if(nav_visible)igEndCombo();
+      tour_target_rect("tags.tabs",nav_low,nav_high);
+      if(saved_new){float tall=igGetTextLineHeight();ui_settings_new_bubble(nav_high.x-(nav_high.y-nav_low.y)-ui_settings_new_bubble_width()-6,(nav_low.y+nav_high.y-tall)*.5f,tall);}
+      igGetContentRegionAvail(&room);
+    }else{igEndChild();igSameLine(0,12);}
     igPushID_Int(tags_section);
     bool visible=ui_social_begin_child("##tags_section",(ImVec2){0,room.y},ImGuiChildFlags_Borders,0);
     if(visible)switch(tags_section){

@@ -3,7 +3,7 @@ static void food_image_checker(ImDrawList* draw,ImVec2 at,float side){
  for(int y=0;y<(int)ceilf(side/12);y++)for(int x=0;x<(int)ceilf(side/12);x++)ImDrawList_AddRectFilled(draw,(ImVec2){at.x+x*12,at.y+y*12},(ImVec2){at.x+fminf(side,(x+1)*12),at.y+fminf(side,(y+1)*12)},(x+y)%2?0xff292c30:0xff363a40,0,0);
 }
 static void food_image_source(float side){
- food_image* image=&imported_image;ImVec2 box;igGetCursorScreenPos(&box);igInvisibleButton("##food_image_source",(ImVec2){side,side},0);bool activated=igIsItemActivated(),active=igIsItemActive();ImDrawList* draw=igGetWindowDrawList();food_image_checker(draw,box,side);
+ food_image* image=&imported_image;ImVec2 box;igGetCursorScreenPos(&box);igInvisibleButton("##food_image_source",(ImVec2){side,side},0);touch_controls_canvas(false);bool activated=igIsItemActivated(),active=igIsItemActive();ImDrawList* draw=igGetWindowDrawList();food_image_checker(draw,box,side);
  float fit=side/fmaxf(image->width,image->height),w=image->width*fit,h=image->height*fit;ImVec2 at={box.x+(side-w)*.5f,box.y+(side-h)*.5f},end={at.x+w,at.y+h};
  if(!picture_atlas_draw(draw,(const uint32_t*)image->pixels,image->width,image->height,at,end,0)){
   int step=(int)fmaxf(1,ceilf(fmaxf(image->width,image->height)/128.f));

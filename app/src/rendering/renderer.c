@@ -5,6 +5,11 @@
 
 void _create_image_data(renderer* r, tcontext* ctx, ivec2 size) {
   glm_ivec2_copy(size, r->size);
+#ifdef __ANDROID__
+  VkFormat format = ctx->surface_format.format;
+#else
+  VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+#endif
   for (int i = 0; i < ctx->fif; i++) {
     vmaCreateImage(
         ctx->allocator,
@@ -13,7 +18,7 @@ void _create_image_data(renderer* r, tcontext* ctx, ivec2 size) {
             .pNext = NULL,
             .flags = 0,
             .imageType = VK_IMAGE_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .format = format,
             .extent = {.width = size[0], .height = size[1], .depth = 1},
             .mipLevels = 1,
             .arrayLayers = 1,
@@ -44,7 +49,7 @@ void _create_image_data(renderer* r, tcontext* ctx, ivec2 size) {
             .flags = 0,
             .image = r->images[i].color,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .format = format,
             .components = {.r = VK_COMPONENT_SWIZZLE_IDENTITY,
                            .g = VK_COMPONENT_SWIZZLE_IDENTITY,
                            .b = VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -64,7 +69,7 @@ void _create_image_data(renderer* r, tcontext* ctx, ivec2 size) {
             .flags = 0,
             .image = r->images[i].color,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
-            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .format = format,
             .components = {.r = VK_COMPONENT_SWIZZLE_R,
                            .g = VK_COMPONENT_SWIZZLE_G,
                            .b = VK_COMPONENT_SWIZZLE_B,
@@ -181,6 +186,9 @@ renderer* renderer_create(tenv* env) {
   r->bg_tex = create_mipmap_texture(ctx, "app/res/textures/background_4k.png");
   r->tex_atlas = create_mipmap_texture(ctx, "app/res/textures/tex_atlas_8k.png");
 
+#ifdef __ANDROID__
+  r->render_pass = tcontext_create_scene_pass(ctx);
+#else
   vkCreateRenderPass(
       ctx->device,
       &(VkRenderPassCreateInfo){
@@ -229,6 +237,7 @@ renderer* renderer_create(tenv* env) {
           .dependencyCount = 0,
           .pDependencies = NULL},
       NULL, &r->render_pass);
+#endif
 
   r->images = malloc(sizeof(renderer_image_data) * ctx->fif);
   _create_image_data(r, ctx, ctx->size);
@@ -463,7 +472,15 @@ static void background_bind(renderer* r, tcontext* ctx) {
   r->global.bg_size[1] = bg->size[1];
 }
 
-void renderer_update_background(renderer* r, tcontext* ctx) { animated_background_update(ctx, r->bg_animated); }
+bool renderer_update_background(renderer* r, tcontext* ctx) {
+  texture* animated = animated_background_update(ctx, r->bg_animated);
+  if (animated && !r->bg_custom) {
+    vkDeviceWaitIdle(ctx->device);
+    r->bg_custom = animated;
+    background_bind(r, ctx);
+  }
+  return r->bg_custom != NULL;
+}
 
 bool renderer_set_food_shape(renderer* r, tcontext* ctx, const char* filename) {
   vkDeviceWaitIdle(ctx->device);
@@ -547,7 +564,7 @@ static void renderer_draw(renderer* r, tcontext* ctx, const int size[2]) {
   // bd_renderer_render(r->bdr, ctx);
   if (r->global.bd_opacity > 0 && border_on_screen(r)) bd_renderer_render(r->bdr, ctx);
   bp_renderer_render(r->astr, ctx);
-  mm_renderer_render(r->mmr, ctx);
+  if (r->global.minimap_opacity > 0) mm_renderer_render(r->mmr, ctx);
 }
 
 void renderer_render(renderer* r, tcontext* ctx, vec4 clear_color) {

@@ -5,15 +5,40 @@
 #include "../imgui_setup.h"
 #include <math.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include "android_port.h"
+#endif
 // All UI skin cards, editors and tag previews share this geometry and shading.
 typedef struct skin_preview_spec {
- const char* code;int default_skin,accessory,parts;bool placeholders,follow_eyes;
+ const char* code;int default_skin,accessory,parts;bool placeholders,follow_eyes,social;
  const uint32_t* tag;float tag_rotation,tag_scale,tag_distance;unsigned rope;
 } skin_preview_spec;
 static inline float skin_preview_wave(float t,float diameter,float phase){return sinf(t*.13f+phase)*diameter*.16f;}
 static inline ImVec2 skin_preview_point(ImVec2 head,float index,float step,float diameter,float phase){return (ImVec2){head.x-index*step,head.y+skin_preview_wave(index,diameter,phase)};}
 static inline VkDescriptorSet skin_preview_texture(tenv* env,VkDescriptorSet* atlas){renderer* r=env->usr->r;if(!*atlas&&env->ctx&&r&&r->tex_atlas&&r->tex_atlas->view)*atlas=igImplVulkan_AddTexture(r->linear_sampler,r->tex_atlas->view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);return *atlas;}
 static inline void skin_preview_image(ImDrawList* draw,VkDescriptorSet atlas,vec4s uv,ImVec2 center,float size,ImU32 tint){if(atlas){float inset=fminf(.1f,.75f/fmaxf(size,1));uv.x+=uv.z*inset;uv.y+=uv.w*inset;uv.z*=1-2*inset;uv.w*=1-2*inset;ImDrawList_AddImage(draw,(ImTextureRef){._TexID=(ImTextureID)(uintptr_t)atlas},(ImVec2){center.x-size*.5f,center.y-size*.5f},(ImVec2){center.x+size*.5f,center.y+size*.5f},(ImVec2){uv.x,uv.y},(ImVec2){uv.x+uv.z,uv.y+uv.w},tint);}}
+#ifdef __ANDROID__
+static inline float skin_preview_gaze_angle(uint32_t id, uint32_t tick) {
+ uint32_t bits = id ^ (tick * 0x9e3779b9u);
+ bits = (bits ^ (bits >> 16)) * 0x7feb352du;
+ bits = (bits ^ (bits >> 15)) * 0x846ca68bu;
+ return ((bits ^ (bits >> 16)) & 65535u) * (2 * PI / 65536);
+}
+static inline ImVec2 skin_preview_gaze_target(const skin_preview_spec* spec, ImVec2 head, float diameter) {
+ // Window-local layout keeps the target's phase stable as its card scrolls.
+ ImVec2 pos;
+ igGetCursorPos(&pos);
+ uint32_t id = igGetID_Str(spec->code && *spec->code ? spec->code : "##skin_gaze");
+ id ^= (uint32_t)(int)pos.x * 0x9e3779b9u ^ (uint32_t)(int)pos.y * 0x85ebca6bu;
+ double clock = igGetTime() * .6 + (id & 255u) / 256.0;
+ uint32_t tick = (uint32_t)clock;
+ float t = (float)(clock - tick);
+ float from = skin_preview_gaze_angle(id, tick), to = skin_preview_gaze_angle(id, tick + 1);
+ float angle = from + remainderf(to - from, 2 * PI) * (t * t * (3 - 2 * t));
+ float reach = fmaxf(48, diameter * 3);
+ return (ImVec2){head.x + cosf(angle) * reach, head.y + sinf(angle) * reach};
+}
+#endif
 static inline void skin_preview_draw(tenv* env,VkDescriptorSet atlas,ImDrawList* draw,ImVec2 at,float width,float height,float diameter,const skin_preview_spec* spec){
  game_data* data=&env->usr->gdata;int colors[MAX_SKIN_CODE_LEN],pattern=0;
  if(spec->default_skin>=0&&spec->default_skin<NUM_DEFAULT_SKINS){int n=data->default_skins[spec->default_skin][0];if(n>0&&n<64)for(int i=0;i<n;i++){int color=data->default_skins[spec->default_skin][1+i];colors[pattern++]=skin_color_group(color);}}
@@ -31,9 +56,13 @@ static inline void skin_preview_draw(tenv* env,VkDescriptorSet atlas,ImDrawList*
  }
  ImVec2 head=skin_preview_point(base,0,step,diameter,phase);float angle=atan2f(-diameter*.16f*.13f*cosf(phase),fmaxf(1,step)),fx=cosf(angle),fy=sinf(angle);
  default_skin_data* dfs=data->dfs+(spec->default_skin>=0&&spec->default_skin<NUM_DEFAULT_SKINS?spec->default_skin+1:0);
- ImVec2 mouse;igGetMousePos(&mouse);
+ ImVec2 target;
+ igGetMousePos(&target);
+#ifdef __ANDROID__
+ if(spec->social && spec->follow_eyes && !android_port_mouse_used()) target=skin_preview_gaze_target(spec,head,diameter);
+#endif
  for(int side=-1;side<=1;side+=2){float x=diameter*.22f,y=side*diameter*.2f;ImVec2 eye={head.x+fx*x-fy*y,head.y+fy*x+fx*y};float dx=fx*diameter*.06f,dy=fy*diameter*.06f;
-  if(spec->follow_eyes){dx=mouse.x-eye.x;dy=mouse.y-eye.y;float distance=sqrtf(dx*dx+dy*dy),travel=diameter*.07f*fminf(1,distance/40);if(distance>.001f){dx*=travel/distance;dy*=travel/distance;}else dx=dy=0;}
+  if(spec->follow_eyes){dx=target.x-eye.x;dy=target.y-eye.y;float distance=sqrtf(dx*dx+dy*dy),travel=diameter*.07f*fminf(1,distance/40);if(distance>.001f){dx*=travel/distance;dy*=travel/distance;}else dx=dy=0;}
   ImDrawList_AddCircleFilled(draw,eye,diameter*6/29,igColorConvertFloat4ToU32((ImVec4){dfs->ec.r,dfs->ec.g,dfs->ec.b,1}),24);
   ImDrawList_AddCircleFilled(draw,(ImVec2){eye.x+dx,eye.y+dy},diameter*dfs->pr/29,igColorConvertFloat4ToU32((ImVec4){dfs->ppc.r,dfs->ppc.g,dfs->ppc.b,1}),20);
  }

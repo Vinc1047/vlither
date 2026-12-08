@@ -437,11 +437,14 @@ static DWORD WINAPI upload_thread(void* argument) {
     FILE* mp4 = _wfopen(temp, L"rb");
     long mp4_length = 0;
     if (mp4) { fseek(mp4, 0, SEEK_END); mp4_length = ftell(mp4); fseek(mp4, 0, SEEK_SET); }
-    char url[9000], title[300];
+    char url[9000], title[300], server[192] = "";
     mg_url_encode(job->title, strlen(job->title), title, sizeof(title));
+    clip_context context;
+    if (!job->anonymous && clip_context_read(job->clip, &context))
+      mg_url_encode(context.server, strlen(context.server), server, sizeof(server));
     char marks[8000];
     mg_url_encode(moments, strlen(moments), marks, sizeof(marks));
-    snprintf(url, sizeof(url), "%s/v1/clips/upload?title=%s&visibility=%d&score=%d&moments=%s&anonymous=%d&ticket=%s", job->origin, title, job->visibility, job->score, marks, job->anonymous,job->ticket);
+    snprintf(url, sizeof(url), "%s/v1/clips/upload?title=%s&visibility=%d&score=%d&moments=%s&anonymous=%d&ticket=%s&server=%s", job->origin, title, job->visibility, job->score, marks, job->anonymous, job->ticket, server);
     uint8_t* head = malloc(4 + thumb_length);
     char answer[16384];
     size_t answer_length = 0;
@@ -659,9 +662,11 @@ void clip_upload_clear(void) {}
 const char* clip_upload_key(const char* clip_path) { (void)clip_path; return ""; }
 void clip_upload_forget(const char* key) { (void)key; }
 int clip_upload_keys(char keys[][16], int most) { (void)keys, (void)most; return 0; }
+#ifndef __ANDROID__
 bool clip_fetch_start(const char* url, const char* token, const char* path) { (void)url, (void)token, (void)path; return false; }
 float clip_fetch_progress(void) { return 0; }
 int clip_fetch_done(void) { return -1; }
 void clip_fetch_cancel(void) {}
+#endif
 #endif
 

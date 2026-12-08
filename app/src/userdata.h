@@ -3,7 +3,7 @@
 
 // Account files (social sessions, device nonce, server origin, per-account
 // chat preferences) live in one hidden folder under the local application
-// data directory (the home directory elsewhere) instead of next to the
+// data directory (app/res/user on Android, the home directory elsewhere) instead of next to the
 // executable, so every copy of the app folder shares the same logins. Game
 // configuration (user.dat) stays in the app folder.
 // Tests define VLITHER_USERDATA_LOCAL to keep the files in the working
@@ -28,6 +28,9 @@ static inline bool userdata_dir(char* out, size_t cap) {
   if (!cap) return false;
   out[0] = 0;
   return true;
+#elif defined(__ANDROID__)
+  if (snprintf(out, cap, "app/res/user/") >= (int)cap) return false;
+  return mkdir(out, 0700) == 0 || errno == EEXIST;
 #elif defined(_WIN32)
   char base[MAX_PATH];
   DWORD length = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof(base));

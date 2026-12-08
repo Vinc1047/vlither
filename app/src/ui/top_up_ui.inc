@@ -2,15 +2,16 @@
  * File:   app/src/ui/top_up_ui.inc
  * Author: Vinc1047
  * Added:  2026-11-30
- * Last Edited by: Vinc1047 [2026-11-30]
+ * Last Edited by: Vinc1047 [2026-12-07]
  *
  * Notes:
- *  - The Rewards Center's Top Up tab (backend topup.go): Scales spent in the store fill a daily and a monthly bar,
- *    top down; a milestone reached is claimed by clicking its card (action 251).
+ *  - The store's Top Up page (backend topup.go; its own Rewards tab until 2026-12-07): Scales spent in the store fill a daily and a monthly bar,
+ *    top down; clicking a reached milestone claims the available rewards in that bar (action 251).
+ *  - Newer backends (top_up.choice) give Choice crates: claims send code "choice", steps show Choice crates.
  *  - Included by store_ui.inc after chests_ui.inc (chest_draw, chest_reward_icon).
- *  - The tab has one New key, REWARDS_TOP_UP_TAB, marked seen once the page is drawn.
- *  - After a claim the backend keeps it in wallet.top_up.claim; a new seq opens the "You got" popup. The first
- *    snapshot only sets the seen seq, so nothing pops up on start.
+ *  - The page has one New key, REWARDS_TOP_UP_TAB, marked seen once the page is drawn. The leaderboard button (T1,
+ *    2026-12-07) came later and has its own, TOP_UP_BOARD, shown on the sidebar entry until the button is clicked.
+ *  - The claimed rewards fly into the Inventory tab (reward_fx.inc) once the backend says OK.
  */
 
 static int top_up_claimable_in(const social_top_up_step* steps,int count,int spent,unsigned claimed){
@@ -55,17 +56,25 @@ static float top_up_step_icons(ImDrawList* draw,float x,float y,float side,const
     if(s->packs>1)top_up_amount(draw,(ImVec2){x+side-2,y+side*.5f-2},s->packs,alpha);x+=side+gap;}
   return x-start;
 }
+// The milestone's rewards as flying items (reward_fx.inc), five chests per tier at most.
+static void top_up_step_batch(const social_top_up_step* s,int chest_kind,rfx_batch* b){
+  *b=(rfx_batch){0};
+  for(int t=0;t<4;t++)for(int k=0;k<s->chests[t]&&k<5&&b->count<RFX_BATCH_ITEMS;k++)b->items[b->count++]=(rfx_item){.chest=chest_kind*8+t+1};
+  if(s->scales>0&&b->count<RFX_BATCH_ITEMS)b->items[b->count++]=(rfx_item){.kind=SOCIAL_ITEM_QUEST_POINTS};
+  if(s->decorations>0&&b->count<RFX_BATCH_ITEMS)b->items[b->count++]=(rfx_item){.glyph=0xe90c,.color=igColorConvertFloat4ToU32((ImVec4){.87f,.68f,1,1})};
+  if(s->packs>0&&b->count<RFX_BATCH_ITEMS)b->items[b->count++]=(rfx_item){.glyph=0xe92e,.color=igColorConvertFloat4ToU32(chest_rarity_color(2))};
+}
 static void top_up_step_tip(const social_top_up_step* s,int chest_kind,bool claimed,bool reached,int spent){
   chest_tooltip_begin();
-  char glyph[5];emoji_utf8(0xe93b,glyph);igTextColored((ImVec4){1,.85f,.4f,1},LocalizeLegacyText("Spend %s %d in the store"),glyph,s->need);
+  char glyph[5];emoji_utf8(0xe93b,glyph);{char dn[24];igTextColored((ImVec4){1,.85f,.4f,1},LocalizeLegacyText("Spend %s %s in the store"),glyph,ui_dotted(s->need,dn,sizeof(dn)));}
   for(int t=0;t<4;t++)if(s->chests[t]>0){char title[96];chest_title(chest_kind,t+1,title,sizeof(title));igText("%d x %s",s->chests[t],title);}
   if(s->scales>0)igText("%d %s",s->scales,LocalizeLegacyText("Scales"));
   if(s->decorations>0)igText(LocalizeLegacyText(s->decorations>1?"%d Common decorations":"%d Common decoration"),s->decorations);
   if(s->packs>0)igText(LocalizeLegacyText(s->packs>1?"%d decoration packs":"%d decoration pack"),s->packs);
   igSpacing();
   if(claimed)igTextDisabled("%s",LocalizeLegacyText("Claimed"));
-  else if(reached)igTextColored((ImVec4){.4f,1,.5f,1},"%s",LocalizeLegacyText("Click to claim"));
-  else igTextDisabled(LocalizeLegacyText("%d more Scales to go"),s->need-spent);
+  else if(reached)igTextColored((ImVec4){.4f,1,.5f,1},"%s",LocalizeText("TEXT_TOP_UP_CLAIM_AVAILABLE"));
+  else{char dn[24];igTextDisabled(LocalizeLegacyText("%s more Scales to go"),ui_dotted(s->need-spent,dn,sizeof(dn)));}
   chest_tooltip_end();
 }
 
@@ -79,7 +88,7 @@ static void top_up_bar(const social_snapshot* d,const char* id,const social_top_
   ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
   float t=(float)igGetTime();
   // Need labels on the left, the bar, then the cards.
-  char glyph[5];emoji_utf8(0xe93b,glyph);char widest[24];snprintf(widest,sizeof(widest),"%s %d",glyph,steps[count-1].need);ImVec2 ws;igCalcTextSize(&ws,widest,NULL,false,-1);
+  char glyph[5];emoji_utf8(0xe93b,glyph);char widest[24];{char dn[24];snprintf(widest,sizeof(widest),"%s %s",glyph,ui_dotted(steps[count-1].need,dn,sizeof(dn)));}ImVec2 ws;igCalcTextSize(&ws,widest,NULL,false,-1);
   float bar_x=at.x+ws.x+22,card_x=bar_x+node_r+14,card_r=at.x+room.x-6;
   float y0=at.y+top,ys[SOCIAL_TOP_UP_STEPS];for(int i=0;i<count;i++)ys[i]=at.y+top+lead+row*(i+.5f);
   // Where the fill ends: between the milestone before and the next one, in proportion.
@@ -91,10 +100,13 @@ static void top_up_bar(const social_snapshot* d,const char* id,const social_top_
     // A shine running down the filled part.
     float s=fmodf(t*.6f,1.f),sy=y0+(fill-y0)*s;ImDrawList_AddRectFilled(draw,(ImVec2){bar_x-bar_w*.5f+1,fmaxf(y0,sy-10)},(ImVec2){bar_x+bar_w*.5f-1,fminf(fill,sy+10)},0x60ffffff,3,0);
     ImDrawList_AddCircleFilled(draw,(ImVec2){bar_x,fill},bar_w*.75f,0xff60e0ff,16);}
-  for(int i=0;i<count;i++){const social_top_up_step* s=&steps[i];bool reached=spent>=s->need,done=(claimed&(1u<<i))!=0,ready=reached&&!done;float y=ys[i];
+  // Choice crates (S11, backend chest_extras.go): the chests are Choice crates, the decoration steps Bronze ones.
+  bool choice=d->wallet.top_up.choice;int chest_kind=choice?SOCIAL_CHEST_CHOICE:d->wallet.top_up.chest_kind;
+  for(int i=0;i<count;i++){social_top_up_step shown=steps[i];if(choice){shown.chests[0]+=shown.decorations;shown.decorations=0;}
+    const social_top_up_step* s=&shown;bool reached=spent>=s->need,done=(claimed&(1u<<i))!=0,ready=reached&&!done;float y=ys[i];
     igPushID_Int(i);
     // The need, beside its node.
-    char need[24];snprintf(need,sizeof(need),"%s %d",glyph,s->need);ImVec2 ns;igCalcTextSize(&ns,need,NULL,false,-1);
+    char need[24];{char dn[16];snprintf(need,sizeof(need),"%s %s",glyph,ui_dotted(s->need,dn,sizeof(dn)));}ImVec2 ns;igCalcTextSize(&ns,need,NULL,false,-1);
     ImDrawList_AddText_Vec2(draw,(ImVec2){bar_x-node_r-8-ns.x,y-ns.y*.5f},reached?0xff66d1ff:0xff7a8a99,need,NULL);
     // The node: gold when reached, a tick once claimed.
     ImDrawList_AddCircleFilled(draw,(ImVec2){bar_x,y},node_r,reached?0xff2fb8f0:0xff3a3430,24);ImDrawList_AddCircle(draw,(ImVec2){bar_x,y},node_r,reached?0xff9ae8ff:0xff6a6058,24,2);
@@ -107,17 +119,27 @@ static void top_up_bar(const social_snapshot* d,const char* id,const social_top_
       ImDrawList_AddRectFilled(draw,lo,hi,rfx_u32((ImVec4){.35f,.25f,.08f,1},.85f),10,0);ImDrawList_AddRect(draw,lo,hi,rfx_u32((ImVec4){1,.8f,.3f,1},.6f+.4f*pulse),10,0,2+pulse);}
     else ImDrawList_AddRectFilled(draw,lo,hi,done?0x10ffffff:hovered?0x22ffffff:0x16ffffff,10,0);
     float alpha=done?.4f:reached?1:.7f;
-    float used=top_up_step_icons(draw,lo.x+14,y,side,s,d->wallet.top_up.chest_kind,alpha,ready?3*fabsf(sinf(t*3+i)):0);
+    float used=top_up_step_icons(draw,lo.x+14,y,side,s,chest_kind,alpha,ready?3*fabsf(sinf(t*3+i)):0);
     // On the right: Claim, Claimed or how much is left.
     char right[64];ImU32 ink;
     if(done){snprintf(right,sizeof(right),"%s",LocalizeLegacyText("Claimed"));ink=0xff8a9aa8;}
     else if(reached){snprintf(right,sizeof(right),"%s",LocalizeLegacyText("Claim"));ink=0xff80ff66;}
-    else{snprintf(right,sizeof(right),LocalizeLegacyText("%d more"),s->need-spent);ink=0xff7a8a99;}
+    else{char dn[24];snprintf(right,sizeof(right),LocalizeLegacyText("%s more"),ui_dotted(s->need-spent,dn,sizeof(dn)));ink=0xff7a8a99;}
     ImVec2 rs;igCalcTextSize(&rs,right,NULL,false,-1);
     if(hi.x-14-rs.x>lo.x+14+used)ImDrawList_AddText_Vec2(draw,(ImVec2){hi.x-14-rs.x,y-rs.y*.5f},ink,right,NULL);
     if(ready)toolbar_bubble((ImVec2){hi.x-4,lo.y-2},1);
-    if(hovered){igSetMouseCursor(ready?ImGuiMouseCursor_Hand:ImGuiMouseCursor_Arrow);top_up_step_tip(s,d->wallet.top_up.chest_kind,done,reached,spent);}
-    if(clicked&&ready&&d->available)run((social_command){.action=SOCIAL_TOP_UP_CLAIM,.item_id=(social_id)monthly,.value=i});
+    if(hovered){igSetMouseCursor(ready?ImGuiMouseCursor_Hand:ImGuiMouseCursor_Arrow);top_up_step_tip(s,chest_kind,done,reached,spent);}
+    if(clicked&&ready&&d->available&&run((social_command){.action=SOCIAL_TOP_UP_CLAIM,.item_id=(social_id)monthly,.value=i,.code=choice?"choice":NULL})){
+      social_top_up_step rewards={0};
+      for(int j=0;j<count;j++){
+        if(spent<steps[j].need||(claimed&(1u<<j)))continue;
+        for(int tier=0;tier<4;tier++)rewards.chests[tier]+=steps[j].chests[tier];
+        rewards.scales+=steps[j].scales;
+        if(choice)rewards.chests[0]+=steps[j].decorations;else rewards.decorations+=steps[j].decorations;
+        rewards.packs+=steps[j].packs;
+      }
+      rfx_batch batch;top_up_step_batch(&rewards,chest_kind,&batch);
+      reward_fx_queue(SOCIAL_TOP_UP_CLAIM,0,&batch,false,(ImVec2){lo.x+14+side*.5f,y});}
     igPopID();}
   igSetCursorScreenPos(at);igDummy((ImVec2){room.x,top*2+lead+row*count});
   // First time shown: scroll to where the fill is.
@@ -129,52 +151,73 @@ static void top_up_column(const social_snapshot* d,int monthly,float height){
   const social_top_up* u=&d->wallet.top_up;int spent=monthly?u->month_spent:u->day_spent;char left[32],glyph[5],line[128];
   top_up_left(monthly?u->month_end:u->day_end,left,sizeof(left));emoji_utf8(0xe93b,glyph);
   igTextColored(monthly?(ImVec4){1,.69f,.18f,1}:(ImVec4){.4f,.85f,1,1},"%s",LocalizeLegacyText(monthly?"Monthly":"Daily"));
-  igSameLine(0,10);snprintf(line,sizeof(line),LocalizeLegacyText(monthly?"%s %d spent this month":"%s %d spent today"),glyph,spent);igTextUnformatted(line,NULL);
+  igSameLine(0,10);{char dn[24];snprintf(line,sizeof(line),LocalizeLegacyText(monthly?"%s %s spent this month":"%s %s spent today"),glyph,ui_dotted(spent,dn,sizeof(dn)));}igTextUnformatted(line,NULL);
   snprintf(line,sizeof(line),LocalizeLegacyText("Starts again in %s"),left);igTextDisabled("%s",line);
   ImVec2 room;igGetContentRegionAvail(&room);
   top_up_bar(d,monthly?"##top_up_month":"##top_up_day",monthly?u->month:u->day,monthly?u->month_count:u->day_count,spent,monthly?u->month_claimed:u->day_claimed,monthly,fmaxf(200,fminf(height,room.y)));
 }
 
-static void rewards_top_up_tab(const social_snapshot* d){
-  ui_settings_mark_seen("REWARDS_TOP_UP_TAB");
-  rewards_balance(d);igSpacing();
-  igPushTextWrapPos(0);igTextDisabled("%s",LocalizeLegacyText("Everything you buy in the store with Scales counts. Reach a milestone and click it to claim its reward: the daily bar starts again every day, the monthly one every month."));igPopTextWrapPos();
-  igSpacing();
-  ImVec2 room;igGetContentRegionAvail(&room);float h=room.y-4;
-  if(room.x>=760&&igBeginTable("##top_up_columns",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerV,(ImVec2){0,0},0)){
-    igTableSetupColumn("Daily",ImGuiTableColumnFlags_WidthStretch,.42f,0);igTableSetupColumn("Monthly",ImGuiTableColumnFlags_WidthStretch,.58f,0);
-    igTableNextColumn();top_up_column(d,0,h);igTableNextColumn();top_up_column(d,1,h);igEndTable();}
-  else{top_up_column(d,0,4*78+70);igSpacing();top_up_column(d,1,fmaxf(300,h-4*78-120));}
+// Top Up leaderboard (T1, backend topup_board.go): most Scales spent today, this month and in total. A later
+// addition to the tab, so its button has its own New key (TOP_UP_BOARD).
+#define TOP_UP_BOARD_KEY "TOP_UP_BOARD"
+static bool top_up_board_request;
+static void top_up_board_popup(const social_snapshot* d){
+  if(top_up_board_request){igOpenPopup_Str("##top_up_board",0);top_up_board_request=false;}
+  igSetNextWindowSize((ImVec2){520,0},ImGuiCond_Appearing);
+  if(!igBeginPopupModal("##top_up_board",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar))return;
+  const social_top_up* u=&d->wallet.top_up;
+  centered_heading(LocalizeText("TEXT_TOP_UP_BOARD"),(ImVec4){1,.82f,.4f,1});
+  centered_heading(LocalizeText("TEXT_TOP_UP_BOARD_HINT"),(ImVec4){.7f,.75f,.82f,1});igSpacing();
+  static const char* const tabs[3]={"TEXT_TOP_UP_BOARD_TODAY","TEXT_TOP_UP_BOARD_MONTH","TEXT_TOP_UP_BOARD_TOTAL"};
+  if(igBeginTabBar("##top_up_board_tabs",0)){
+    for(int b=0;b<3;b++){char label[96];snprintf(label,sizeof(label),"%s###top_up_board_%d",LocalizeText(tabs[b]),b);
+      if(!igBeginTabItem(label,NULL,0))continue;
+      int n=u->board_count[b];float row=igGetFrameHeight();char glyph[5];emoji_utf8(0xe93b,glyph);
+      if(!n){igSpacing();centered_heading(LocalizeText("TEXT_TOP_UP_BOARD_EMPTY"),(ImVec4){.55f,.6f,.66f,1});igSpacing();}
+      else{ui_social_begin_child("##top_up_board_list",(ImVec2){500,(n<10?n:10)*(row+igGetStyle()->ItemSpacing.y)+16},ImGuiChildFlags_Borders,0);
+        for(int i=0;i<n;i++){const social_top_up_leader* x=&u->board[b][i];igPushID_Int(i);
+          static const ImVec4 medal[3]={{1,.82f,.3f,1},{.78f,.82f,.88f,1},{.86f,.58f,.36f,1}};
+          igAlignTextToFramePadding();igTextColored(i<3?medal[i]:(ImVec4){.6f,.65f,.72f,1},"%2d.",i+1);igSameLine(0,10);
+          if(x->name[0])igTextUnformatted(x->name,NULL);else igTextDisabled("%s",LocalizeText("TEXT_CHEST_WINNER_ANONYMOUS"));
+          char spent[40],dn[24];snprintf(spent,sizeof(spent),"%s %s",glyph,ui_dotted(x->spent,dn,sizeof(dn)));ImVec2 ss;igCalcTextSize(&ss,spent,NULL,false,-1);
+          igSameLine(0,-1);ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,room.x-ss.x-4));
+          igTextColored((ImVec4){1,.82f,.4f,1},"%s",spent);igPopID();}
+        igEndChild();}
+      igEndTabItem();}
+    igEndTabBar();}
+  igSpacing();igPushTextWrapPos(igGetCursorPosX()+500);igTextDisabled("%s",LocalizeText("TEXT_CHEST_WINNERS_PRIVACY"));igPopTextWrapPos();igSpacing();
+  const char* close=LocalizeText("TEXT_CLOSE_7D9EB7AC");center_row(action_width(close));
+  if(igButton(close,(ImVec2){0,0})||igIsKeyPressed_Bool(ImGuiKey_Escape,false))igCloseCurrentPopup();
+  igEndPopup();
+}
+static void top_up_board_button(const social_snapshot* d){
+  if(!d->wallet.top_up.board_known)return;
+  const char* label=LocalizeText("TEXT_TOP_UP_BOARD");bool fresh=!ui_settings_seen(TOP_UP_BOARD_KEY);
+  float w=action_width(label)+(fresh?ui_settings_new_bubble_width()+4:0);center_row(w);
+  if(igButton(label,(ImVec2){0,0})){top_up_board_request=true;ui_settings_mark_seen(TOP_UP_BOARD_KEY);}
+  if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_TOP_UP_BOARD_HINT"));
+  if(fresh){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x+4,lo.y,hi.y-lo.y,TOP_UP_BOARD_KEY);}
 }
 
-// "You got": what the last claim gave. Chests come as 30000+kind*10+tier.
-static int top_up_seen_seq=-1;static bool top_up_popup_request;
-static void top_up_claim_popup(const social_snapshot* d){
-  const social_top_up* u=&d->wallet.top_up;
-  if(u->known){if(top_up_seen_seq<0)top_up_seen_seq=u->claim.seq;else if(u->claim.seq>top_up_seen_seq){top_up_seen_seq=u->claim.seq;top_up_popup_request=u->claim.item_count>0;}}
-  if(top_up_popup_request){igOpenPopup_Str("##top_up_claim",0);top_up_popup_request=false;}
-  igSetNextWindowSize((ImVec2){440,0},ImGuiCond_Appearing);
-  if(!igBeginPopupModal("##top_up_claim",NULL,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoTitleBar))return;
-  const social_chest_open* c=&u->claim;
-  centered_heading(LocalizeLegacyText("Top Up reward"),(ImVec4){1,.88f,.5f,1});
-  {char line[96];snprintf(line,sizeof(line),LocalizeLegacyText(c->kind?"Monthly milestone %d":"Daily milestone %d"),c->tier+1);centered_heading(line,(ImVec4){.75f,.8f,.88f,1});}
+// The store shows the balance above its sidebar already.
+static void store_top_up_page(const social_snapshot* d){
+  ui_settings_mark_seen("REWARDS_TOP_UP_TAB");
+  igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_TOP_UP_CLAIM_HINT"));igPopTextWrapPos();
+  top_up_board_button(d);top_up_board_popup(d);
   igSpacing();
-  const float side=64,gap=10;int n=c->item_count;float w=n*side+(n-1)*gap;ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);
-  float x=at.x+fmaxf(0,(room.x-w)*.5f);ImDrawList* draw=igGetWindowDrawList();float t=(float)igGetTime();
-  for(int i=0;i<n;i++){const social_chest_reward* r=&c->items[i];ImVec2 p={x+i*(side+gap),at.y};
-    if(chest_pick(r->kind)){int k=chest_pick_kind(r->kind),tr=chest_pick_tier(r->kind);chest_look L=chest_tier_look(tr);
-      rfx_glow(draw,(ImVec2){p.x+side*.5f,p.y+side*.5f},side*.7f,L.metal,.35f);chest_draw(draw,(ImVec2){p.x+side*.5f,p.y+side*.55f},side*.95f,k,tr,0,.2f+.1f*sinf(t*3),1,t);
-      if(r->amount>1)top_up_amount(draw,(ImVec2){p.x+side,p.y+side},r->amount,1);}
-    else chest_reward_icon(d,draw,p,side,r,1);
-    if(igIsMouseHoveringRect(p,(ImVec2){p.x+side,p.y+side},true)){char name[192];
-      if(chest_pick(r->kind)){char title[96];chest_title(chest_pick_kind(r->kind),chest_pick_tier(r->kind),title,sizeof(title));snprintf(name,sizeof(name),"%d x %s",r->amount,title);}
-      else chest_reward_name(d,r,name,sizeof(name));
-      chest_tip("%s",name);}}
-  igDummy((ImVec2){room.x,side+6});
-  bool chests=false;for(int i=0;i<n;i++)chests|=chest_pick(c->items[i].kind);
-  if(chests){igPushTextWrapPos(0);igTextDisabled("%s",LocalizeLegacyText("The chests are in your inventory."));igPopTextWrapPos();}
-  igSpacing();
-  const char* collect=LocalizeLegacyText("Collect");center_row(action_width(collect));
-  if(colored_action(collect,true)||igIsKeyPressed_Bool(ImGuiKey_Escape,false)||igIsKeyPressed_Bool(ImGuiKey_Enter,false))igCloseCurrentPopup();
-  igEndPopup();
+  ImVec2 room;igGetContentRegionAvail(&room);float h=room.y-4;
+  if(room.x>=620&&igBeginTable("##top_up_columns",2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_BordersInnerV,(ImVec2){0,0},0)){
+    igTableSetupColumn("Daily",ImGuiTableColumnFlags_WidthStretch,.42f,0);igTableSetupColumn("Monthly",ImGuiTableColumnFlags_WidthStretch,.58f,0);
+    igTableNextColumn();top_up_column(d,0,h);igTableNextColumn();top_up_column(d,1,h);igEndTable();}
+  else if(igBeginTabBar("##top_up_period",0)){
+    for(int monthly=0;monthly<2;monthly++){
+      char label[96];snprintf(label,sizeof(label),"%s###top_up_%d",LocalizeLegacyText(monthly?"Monthly":"Daily"),monthly);
+      if(igBeginTabItem(label,NULL,0)){
+        igGetContentRegionAvail(&room);
+        top_up_column(d,monthly,room.y);
+        igEndTabItem();
+      }
+    }
+    igEndTabBar();
+  }
 }

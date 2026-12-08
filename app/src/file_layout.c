@@ -40,8 +40,14 @@ void file_layout_prepare(void) {
       {"app/res/profile-notes.txt", "app/res/user/profile-notes.txt", false},
       {"app/res/game-background.image", "app/res/user/game-background.image", false},
       {"app/res/menu-background.image", "app/res/user/menu-background.image", false},
-      {"launcher.cfg", "app/launcher.cfg", false},
+      {"user.dat", "app/res/user/user.dat", false},
+      {"social-highlight-friends.cfg", "app/res/user/social-highlight-friends.cfg", false},
+      {"crashlog.txt", "app/res/user/crashlog.txt", false},
+      {"hardware.txt", "app/res/user/hardware.txt", false},
+      {"app/launcher.cfg", "app/res/config/launcher.cfg", false},
+      {"launcher.cfg", "app/res/config/launcher.cfg", false},
   };
+  if (!exists("app/res/user/crashlogs")) rename("app/crashlogs", "app/res/user/crashlogs");
   // The social server moved to its own domain. An install still pointed at the old DuckDNS name is
   // pointed at the new one; the login saved for the old name is the same server's and stays valid
   // (see real_path in social_identity.c).

@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/ui/announcement_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-06
+ * Last Edited by: Vinc1047 [2026-12-06]
+ *
+ * Notes:
+ *  - included by social_ui.c; backend announcements.go. Claimed reward notices fold to their header (C4) and the
+ *    server stops sending them a day after the claim.
+ */
 static float announcement_reward_below;
 static const char* const announcement_vip_keys[]={"ANNOUNCE_VIP7_ITEM","ANNOUNCE_VIP30_ITEM","ANNOUNCE_VIP_PERMANENT_ITEM"};
 static const char* announcement_vip_discovery(void){
@@ -99,17 +109,22 @@ static void announcement_card(const social_announcement* a,int mode){
   igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){16,10}));
   ui_social_begin_child("announcement",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding,0);
   igPopStyleColor(1);
+  // Claimed rewards fold to their header (C4): a click on it opens or folds it again. The server puts it away a day
+  // after the claim.
+  bool folds=mode==0&&rewards&&a->claimed;ImGuiStorage* storage=igGetStateStorage();ImGuiID open_key=igGetID_Str("open");
+  bool collapsed=folds&&!ImGuiStorage_GetBool(storage,open_key,false);
   igPushTextWrapPos(0);
-  igTextColored(color,"%s",a->title[0]?a->title:LocalizeText("TEXT_ANNOUNCE_HEADER"));
-  if(removal)igTextColored(color,"%s",a->text);else igTextUnformatted(a->text,NULL);
+  igTextColored(color,"%s%s",folds?(collapsed?"+ ":"- "):"",a->title[0]?a->title:LocalizeText("TEXT_ANNOUNCE_HEADER"));
+  if(folds){if(igIsItemHovered(0)){igSetMouseCursor(ImGuiMouseCursor_Hand);igSetTooltip("%s",LocalizeText("TEXT_ANNOUNCE_FOLD_TIP"));}if(igIsItemClicked(0))ImGuiStorage_SetBool(storage,open_key,collapsed);}
+  if(!collapsed){if(removal)igTextColored(color,"%s",a->text);else igTextUnformatted(a->text,NULL);}
   igPopTextWrapPos();
-  if(mode==0&&announcement_translatable(a)){
+  if(mode==0&&!collapsed&&announcement_translatable(a)){
     char source[sizeof(a->title)+sizeof(a->text)+1];
     snprintf(source,sizeof(source),"%s%s%s",a->title,a->title[0]&&a->text[0]?"\n\n":"",a->text);
     notice_translation(social_service_get(&service),a->id,source,"","ANNOUNCEMENT_TRANSLATE",(link_source){0});
   }
   rfx_batch claim_fx={0};
-  if(rewards||removal){
+  if((rewards||removal)&&!collapsed){
     igTextColored(removal?color:(ImVec4){1,.84f,.35f,1},"%s",LocalizeText(removal?"TEXT_ANNOUNCE_REMOVED":"TEXT_ANNOUNCE_REWARDS"));
     announcement_reward_list(social_service_get(&service),a,mode==0&&rewards&&!a->claimed&&reward_fx_enabled()?&claim_fx:NULL);
   }

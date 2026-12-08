@@ -1,3 +1,14 @@
+/*
+ * File:   app/src/ui/update_ui.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-05
+ * Last Edited by: Vinc1047 [2026-12-05]
+ *
+ * Notes:
+ *  - developer notice, changelog, update prompt and download progress: top-level modals on the main menu
+ *  - they wait for Social's main menu popups (Welcome back, milestone, notices) and the other way round,
+ *    two top-level modals opened in the same frames replace each other and flash
+ */
 #include "update_ui.h"
 #include "social_ui.h"
 #ifndef igButton
@@ -22,6 +33,8 @@ typedef enum update_choice { CHOICE_NONE, CHOICE_NOW, CHOICE_ON_RESTART } update
 static update_choice choice;
 // Postponed, cancelled or failed: not offered again until the next start.
 static bool postponed, announced;
+// Social has its Welcome back / milestone / notice popup up: nothing here opens over it.
+static bool social_popup_up, modal_up;
 
 static float button_width(const char* text) {
   ImVec2 size;igCalcTextSize(&size, text, NULL, true, -1);return size.x + igGetStyle()->FramePadding.x * 2;
@@ -223,7 +236,7 @@ static bool ui_changelog(tenv* env) {
     changelog_wanted = changelog && strcmp(changelog_seen, APP_VERSION);
   }
   if (!changelog_wanted) return false;
-  if (env->usr->gdata.curr_screen == TITLE_SCREEN && !igIsPopupOpen_Str("###changelog", 0)) igOpenPopup_Str("###changelog", 0);
+  if (env->usr->gdata.curr_screen == TITLE_SCREEN && !social_popup_up && !igIsPopupOpen_Str("###changelog", 0)) igOpenPopup_Str("###changelog", 0);
   ImGuiViewport* viewport = igGetMainViewport();
   igSetNextWindowSize((ImVec2){fminf(fmaxf(viewport->Size.x * .6f, 760), viewport->Size.x - 40), fminf(fmaxf(viewport->Size.y * .75f, 560), viewport->Size.y - 40)}, ImGuiCond_Always);
   center_modal();
@@ -290,6 +303,7 @@ static bool ui_changelog(tenv* env) {
   return changelog_wanted;
 }
 
+bool ui_update_modal_up(void) { return modal_up; }
 bool ui_update_available(void) { updater_status st;updater_status_get(&st);return st.phase == UPDATER_AVAILABLE; }
 void ui_update_prompt(void) { postponed = false; }
 
@@ -307,7 +321,7 @@ static bool ui_developer_notice(tenv* env) {
     if (f) fclose(f);
   }
   if (!wanted) return false;
-  if (env->usr->gdata.curr_screen == TITLE_SCREEN && !igIsPopupOpen_Str("###developer_notice", 0)) igOpenPopup_Str("###developer_notice", 0);
+  if (env->usr->gdata.curr_screen == TITLE_SCREEN && !social_popup_up && !igIsPopupOpen_Str("###developer_notice", 0)) igOpenPopup_Str("###developer_notice", 0);
   ImGuiViewport* viewport = igGetMainViewport();
   igSetNextWindowSize((ImVec2){fminf(620, viewport->Size.x - 40), 0}, ImGuiCond_Always);
   center_modal();
@@ -352,6 +366,8 @@ void ui_update(tenv* env) {
 }
 static void ui_update_body(tenv* env) {
   // Read first: the update prompt waits behind them. The developer notice comes before the changelog.
+  // Social draws first in a frame, so this is its state for this frame.
+  social_popup_up = ui_social_menu_popup_up();
   bool reading = ui_developer_notice(env) || ui_changelog(env);
   ImGuiStyle update_theme=ui_social_theme_begin();
   updater_status st;updater_status_get(&st);
@@ -372,7 +388,7 @@ static void ui_update_body(tenv* env) {
   }
 
   // Offered in the main menu only; a player in a game sees it once they are back.
-  if ((st.phase == UPDATER_AVAILABLE || st.required && st.phase == UPDATER_FAILED) && choice == CHOICE_NONE && (!postponed || st.required) && !reading && env->usr->gdata.curr_screen == TITLE_SCREEN && !igIsPopupOpen_Str("###update_prompt", 0))
+  if ((st.phase == UPDATER_AVAILABLE || st.required && st.phase == UPDATER_FAILED) && choice == CHOICE_NONE && (!postponed || st.required) && !reading && !social_popup_up && env->usr->gdata.curr_screen == TITLE_SCREEN && !igIsPopupOpen_Str("###update_prompt", 0))
     igOpenPopup_Str("###update_prompt", 0);
   ImGuiViewport* update_view=igGetMainViewport();
   center_modal();igSetNextWindowSize((ImVec2){fminf(620,update_view->WorkSize.x-24),0},ImGuiCond_Always);
@@ -421,5 +437,6 @@ static void ui_update_body(tenv* env) {
     igEndPopup();
   }
   igPopStyleVar(2);
+  modal_up = reading || igIsPopupOpen_Str("###update_prompt", 0) || igIsPopupOpen_Str("###update_progress", 0);
   ui_social_theme_end(update_theme);
 }

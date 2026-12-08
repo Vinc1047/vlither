@@ -2,19 +2,24 @@
  * File:   app/src/ui/store_ui.inc
  * Author: Vinc1047
  * Added:  2026-11-29
- * Last Edited by: Vinc1047 [2026-11-30]
+ * Last Edited by: Vinc1047 [2026-12-07]
  *
  * Notes:
  *  - The Rewards Center's Store tab: a sidebar of sections (VIP, Chests, Decorations, Extras, the dev Chest Lab)
  *    and the chosen one beside it. Replaces the old stacked cards and the decorations dropdown.
  *  - Included by social_ui.c after reward_fx.inc; chests_ui.inc comes with it.
- *  - New bubbles: STORE_CHESTS on the Chests entry (covers every chest page and the Lab), PROFILE_DECORATION and
+ *  - Top Up was its own Rewards tab until 2026-12-07; now an entry below Extras with the same keys
+ *    (REWARDS_TOP_UP_TAB, TOP_UP_BOARD) and the claimable count on it and on the Store tab.
+ *  - Chests is one sidebar entry (2026-12-07): every kind on one page in sections. STORE_PAGE_CHESTS+kind still works
+ *    as a link target and scrolls to that kind.
+ *  - New bubbles: STORE_CHESTS on the Chests entry (covers the chest page and the Lab), PROFILE_DECORATION and
  *    PROFILE_DECORATION_PACKS as before, TAG_SLOTS on Extras, REWARDS_STORE_VIP_TIMED on VIP. A page marks its key
  *    seen once it is drawn, never on the click that leads there.
  *  - Every sidebar entry has a glyph from the icon font (store_nav_icon); the tree lines start after it.
+ *  - A clicked decoration shows in a third table column (deco_drawer_draw), not a floating window.
  */
 
-enum {STORE_PAGE_VIP=0,STORE_PAGE_EXTRAS=1,STORE_PAGE_DECO=10,STORE_PAGE_CHESTS=20,STORE_PAGE_LAB=30};
+enum {STORE_PAGE_VIP=0,STORE_PAGE_EXTRAS=1,STORE_PAGE_TOP_UP=2,STORE_PAGE_DECO=10,STORE_PAGE_CHESTS=20,STORE_PAGE_LAB=30};
 static int store_page=STORE_PAGE_VIP,store_page_request=-1;
 #include "chests_ui.inc"
 #include "recycle_ui.inc"
@@ -29,7 +34,7 @@ static bool store_row(const social_snapshot* d,int id,store_icon_fn icon,int arg
   ImDrawList_AddRectFilled(draw,at,end,hovered?0x30ffffff:0x14ffffff,8,0);
   icon(draw,(ImVec2){at.x+8,at.y+(h-side)*.5f},side,arg);
   const char* buy=LocalizeText("TEXT_STORE_BUY");float bw=action_width(buy);
-  char price[24],glyph[5];emoji_utf8(0xe93b,glyph);snprintf(price,sizeof(price),"%s %d",glyph,cost);ImVec2 ps;igCalcTextSize(&ps,price,NULL,false,-1);
+  char price[24],glyph[5];emoji_utf8(0xe93b,glyph);{char dn[16];snprintf(price,sizeof(price),"%s %s",glyph,ui_dotted(cost,dn,sizeof(dn)));}ImVec2 ps;igCalcTextSize(&ps,price,NULL,false,-1);
   float right=end.x-8-bw,text_x=at.x+8+side+10,text_w=right-ps.x-18-text_x;
   ImDrawList_PushClipRect(draw,(ImVec2){text_x,at.y},(ImVec2){text_x+fmaxf(10,text_w),end.y},true);
   float line=igGetTextLineHeight();
@@ -90,7 +95,7 @@ static void store_deco_page(const social_snapshot* d,int category){
   deco_store_grid(d,category);
 }
 
-// The sidebar. Chests and Decorations open their kinds under them as a tree.
+// The sidebar. Decorations open their kinds under them as a tree; Chests is one page split by kind.
 static int store_nav_index;
 static float store_nav_icon_width(void){return igGetFontSize()*1.6f;}
 static bool store_nav_entry(unsigned icon,const char* label,bool selected,int depth,bool last,const char* new_key,int count){
@@ -105,40 +110,53 @@ static bool store_nav_entry(unsigned icon,const char* label,bool selected,int de
   else if(count>0)toolbar_bubble((ImVec2){hi.x-12,lo.y+4},count);
   return hit;
 }
+static int store_chest_scroll;
+// Top Up's New key (the old tab's, then its leaderboard button), or NULL. Only while the backend sends Top Up.
+static const char* store_top_up_key(const social_snapshot* d){
+  if(!d->wallet.top_up.known)return NULL;
+  return !ui_settings_seen("REWARDS_TOP_UP_TAB")?"REWARDS_TOP_UP_TAB":d->wallet.top_up.board_known&&!ui_settings_seen("TOP_UP_BOARD")?"TOP_UP_BOARD":NULL;
+}
 static int store_chests_held(const social_snapshot* d,int kind){int n=0;for(int k=kind?kind:1;k<=(kind?kind:SOCIAL_CHEST_KINDS);k++)for(int t=0;t<4;t++)n+=d->wallet.chests[k-1][t];return n;}
 static void rewards_store_tab(const social_snapshot* d){
   if(store_page_request>=0){store_page=store_page_request;store_page_request=-1;}
+  // Links to one chest kind open the Chests page scrolled to its section.
+  if(store_page>STORE_PAGE_CHESTS&&store_page<STORE_PAGE_LAB){store_chest_scroll=store_page-STORE_PAGE_CHESTS;store_page=STORE_PAGE_CHESTS;}
   bool chests=false;for(int k=0;k<SOCIAL_CHEST_KINDS;k++)chests|=d->wallet.chest_cost[k][0]>0;
   bool lab=chest_lab_allowed(d),decos=d->decoration_count>0;
   if(store_page>=STORE_PAGE_CHESTS&&store_page<STORE_PAGE_LAB&&!chests&&!lab)store_page=STORE_PAGE_VIP;
   if(store_page==STORE_PAGE_LAB&&!lab)store_page=STORE_PAGE_VIP;
+  if(store_page==STORE_PAGE_TOP_UP&&!d->wallet.top_up.known)store_page=STORE_PAGE_VIP;
   if(store_page>=STORE_PAGE_DECO&&store_page<STORE_PAGE_CHESTS&&(!decos||(store_page==STORE_PAGE_DECO+5&&!d->decoration_pack_count)))store_page=STORE_PAGE_VIP;
   rewards_balance(d);igSpacing();
   // Glyphs: VIP diamond, chest box, decorations paint roller, extras plus, the Lab's flask; chest kinds and decoration kinds.
-  static const unsigned top_icons[5]={0xe919,0xe95e,0xe90c,0xea0a,0xe9aa},chest_icons[SOCIAL_CHEST_KINDS]={0xe919,0xe93b,0xe971,0xe93f,0xe923,0xe92e},deco_icons[5]={0xe971,0xe93f,0xea5c,0xe923,0xe92e};
+  static const unsigned top_icons[6]={0xe919,0xe95e,0xe90c,0xea0a,0xe9aa,0xe9a5},chest_icons[SOCIAL_CHEST_KINDS]={0xe919,0xe93b,0xe971,0xe93f,0xe923,0xe92e},deco_icons[5]={0xe971,0xe93f,0xea5c,0xe923,0xe92e};
   const char* deco_kinds[5]={LocalizeText("TEXT_DECO_AVATAR_TAB"),LocalizeLegacyText("Card"),LocalizeText("TEXT_DECO_NAME_TAB"),LocalizeText("TEXT_DECO_PROFILE_TAB"),LocalizeLegacyText("Packs")};
-  const char* tops[5]={LocalizeText("TEXT_REWARDS_VIP"),LocalizeLegacyText("Chests"),LocalizeLegacyText("Decorations"),LocalizeLegacyText("Extras"),LocalizeLegacyText("Chest Lab")};
+  const char* tops[6]={LocalizeText("TEXT_REWARDS_VIP"),LocalizeLegacyText("Chests"),LocalizeLegacyText("Decorations"),LocalizeLegacyText("Extras"),LocalizeLegacyText("Chest Lab"),LocalizeText("TEXT_REWARDS_TOP_UP")};
   const ImGuiStyle* style=igGetStyle();float widest=0,indent=igGetFontSize()*1.3f;
-  for(int i=0;i<5;i++){ImVec2 s;igCalcTextSize(&s,tops[i],NULL,false,-1);widest=fmaxf(widest,s.x);}
-  for(int k=1;k<=SOCIAL_CHEST_KINDS;k++){ImVec2 s;igCalcTextSize(&s,chest_kind_short(k),NULL,false,-1);widest=fmaxf(widest,s.x+indent);}
+  for(int i=0;i<6;i++){ImVec2 s;igCalcTextSize(&s,tops[i],NULL,false,-1);widest=fmaxf(widest,s.x);}
   for(int k=0;k<5;k++){ImVec2 s;igCalcTextSize(&s,deco_kinds[k],NULL,false,-1);widest=fmaxf(widest,s.x+indent);}
   widest+=store_nav_icon_width();
   float sidebar=widest+ui_social_window_padding(style->WindowPadding).x*2+style->FramePadding.x*2+ui_settings_new_bubble_width()+8;
-  if(!igBeginTable("##store_browser",2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0))return;
+  // A decoration's details sit in a third column, fixed beside the grid like the inventory's.
+  if(store_page<STORE_PAGE_DECO||store_page>=STORE_PAGE_CHESTS)deco_drawer.id=0;
+  ImVec2 whole;igGetContentRegionAvail(&whole);const bool details=deco_drawer_open(d);
+  if(!igBeginTable("##store_browser",details?3:2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0))return;
   igTableSetupColumn("Sections",ImGuiTableColumnFlags_WidthFixed,sidebar,0);igTableSetupColumn("Page",ImGuiTableColumnFlags_WidthStretch,0,0);
+  if(details)igTableSetupColumn("Details",ImGuiTableColumnFlags_WidthFixed,fminf(380,fmaxf(260,whole.x*.3f)),0);
   igTableNextColumn();
   store_nav_index=0;
   ui_social_begin_child("store_nav",(ImVec2){sidebar,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY,0);
   if(store_nav_entry(top_icons[0],tops[0],store_page==STORE_PAGE_VIP,0,false,"REWARDS_STORE_VIP_TIMED",0))store_page=STORE_PAGE_VIP;
-  if(chests||lab){bool in=store_page>STORE_PAGE_CHESTS&&store_page<STORE_PAGE_LAB;
-    if(store_nav_entry(top_icons[1],tops[1],false,0,false,"STORE_CHESTS",in?0:store_chests_held(d,0)))store_page=STORE_PAGE_CHESTS+SOCIAL_CHEST_VIP;
-    for(int k=1;k<=SOCIAL_CHEST_KINDS;k++){if(!d->wallet.chest_cost[k-1][0]&&!lab)continue;
-      if(store_nav_entry(chest_icons[k-1],chest_kind_short(k),store_page==STORE_PAGE_CHESTS+k,1,k==SOCIAL_CHEST_KINDS,NULL,store_chests_held(d,k)))store_page=STORE_PAGE_CHESTS+k;}}
+  if(chests||lab){bool in=store_page==STORE_PAGE_CHESTS;
+    int reset_kind=chest_reset_kind(d);
+    const char* chest_key=!ui_settings_seen("STORE_CHESTS")?"STORE_CHESTS":reset_kind?CHEST_RESET_KEY:!ui_settings_seen(CHEST_WINNERS_KEY)?CHEST_WINNERS_KEY:NULL;
+    if(store_nav_entry(top_icons[1],tops[1],in,0,false,chest_key,in?0:store_chests_held(d,0))){store_page=STORE_PAGE_CHESTS;store_chest_scroll=reset_kind;}}
   if(decos){bool fresh=!ui_settings_seen("PROFILE_DECORATION");
     if(store_nav_entry(top_icons[2],tops[2],false,0,false,fresh?"PROFILE_DECORATION":NULL,0))store_page=STORE_PAGE_DECO+1;
     int last=d->decoration_pack_count?5:4;
     for(int k=1;k<=last;k++)if(store_nav_entry(deco_icons[k-1],deco_kinds[k-1],store_page==STORE_PAGE_DECO+k,1,k==last,k==5&&!fresh?"PROFILE_DECORATION_PACKS":NULL,0))store_page=STORE_PAGE_DECO+k;}
   if(d->wallet.tag_slot_cost>0&&store_nav_entry(top_icons[3],tops[3],store_page==STORE_PAGE_EXTRAS,0,!lab,"TAG_SLOTS",0))store_page=STORE_PAGE_EXTRAS;
+  if(d->wallet.top_up.known&&store_nav_entry(top_icons[5],tops[5],store_page==STORE_PAGE_TOP_UP,0,!lab,store_top_up_key(d),top_up_claimable(d)))store_page=STORE_PAGE_TOP_UP;
   if(lab){igSeparator();igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){1,.6f,.35f,1});if(store_nav_entry(top_icons[4],tops[4],store_page==STORE_PAGE_LAB,0,true,NULL,0))store_page=STORE_PAGE_LAB;igPopStyleColor(1);
     if(igIsItemHovered(0))chest_tip("%s",LocalizeLegacyText("Developers: test chests without buying them."));}
   igEndChild();
@@ -146,15 +164,13 @@ static void rewards_store_tab(const social_snapshot* d){
   ui_social_begin_child("store_page",(ImVec2){0,0},0,0);
   if(store_page==STORE_PAGE_VIP)store_vip_page(d);
   else if(store_page==STORE_PAGE_EXTRAS)store_extras_page(d);
+  else if(store_page==STORE_PAGE_TOP_UP)store_top_up_page(d);
   else if(store_page>STORE_PAGE_DECO&&store_page<STORE_PAGE_CHESTS)store_deco_page(d,store_page-STORE_PAGE_DECO);
-  else if(store_page>STORE_PAGE_CHESTS&&store_page<STORE_PAGE_LAB){ui_settings_mark_seen("STORE_CHESTS");
-    if(!d->wallet.chest_cost[store_page-STORE_PAGE_CHESTS-1][0]){igTextDisabled("%s",LocalizeLegacyText("Chests are not on sale on this server yet. Try them in the Chest Lab."));igSpacing();}
-    chest_store_page(d,store_page-STORE_PAGE_CHESTS);}
+  else if(store_page==STORE_PAGE_CHESTS){ui_settings_mark_seen("STORE_CHESTS");chest_store_page(d,lab,chest_icons,&store_chest_scroll);}
   else if(store_page==STORE_PAGE_LAB){ui_settings_mark_seen("STORE_CHESTS");chest_lab_page(d);}
   igEndChild();
+  if(details){igTableNextColumn();deco_drawer_draw(d);}
   igEndTable();
-  if(store_page<STORE_PAGE_DECO||store_page>=STORE_PAGE_CHESTS)deco_drawer.id=0;
-  deco_drawer_draw(d);
 }
 
 // The inventory's chests (gifts_ui.inc calls these): a tile per kind and tier held, its details with Open and Share.
@@ -167,9 +183,21 @@ static int inventory_chest_tiles(const social_snapshot* d){
     inventory_count_badge(lo,hi,held);
     if(hovered){char title[96],count[48];chest_title(k,t,title,sizeof(title));snprintf(count,sizeof(count),LocalizeText("TEXT_GIFT_IN_INVENTORY"),held);chest_tip("%s\n%s",title,count);}
     if(clicked)inventory_pick_toggle(id);}
+  // Choice crates (Top Up, backend chest_extras.go), a later addition with their own New bubble.
+  for(int t=1;t<=4;t++){int held=d->wallet.choice_crates[t-1];if(held<1)continue;rows++;
+    ImVec2 lo,hi;int id=CHEST_PICK(SOCIAL_CHEST_CHOICE,t);bool clicked=inventory_tile(id,chest_kind_name(SOCIAL_CHEST_CHOICE),igColorConvertFloat4ToU32(chest_tier_look(t).light),chest_tier_name(t),&lo,&hi);bool hovered=igIsItemHovered(0);
+    chest_draw(igGetWindowDrawList(),(ImVec2){(lo.x+hi.x)*.5f,(lo.y+hi.y)*.5f},(hi.x-lo.x)*.7f,SOCIAL_CHEST_CHOICE,t,hovered?.12f:0,hovered?.3f:0,1,(float)igGetTime());
+    inventory_count_badge(lo,hi,held);
+    if(inventory_key_new("CHOICE_CRATES"))ui_settings_new_bubble_for(lo.x+3,lo.y+3,igGetFontSize()+2,"CHOICE_CRATES");
+    if(hovered){char title[96],count[48];chest_title(SOCIAL_CHEST_CHOICE,t,title,sizeof(title));snprintf(count,sizeof(count),LocalizeText("TEXT_GIFT_IN_INVENTORY"),held);chest_tip("%s\n%s\n%s",title,count,LocalizeText("TEXT_CHOICE_CRATE_HINT"));}
+    if(clicked)inventory_pick_toggle(id);}
   return rows;
 }
-static bool inventory_chest_held(const social_snapshot* d,int id){return d->wallet.chests[chest_pick_kind(id)-1][chest_pick_tier(id)-1]>0;}
+static bool inventory_chest_held(const social_snapshot* d,int id){
+  int kind=chest_pick_kind(id),tier=chest_pick_tier(id);if(tier<1||tier>4)return false;
+  if(kind==SOCIAL_CHEST_CHOICE)return d->wallet.choice_crates[tier-1]>0;
+  return kind>=1&&kind<=SOCIAL_CHEST_KINDS&&d->wallet.chests[kind-1][tier-1]>0;
+}
 static void inventory_chest_body(const social_snapshot* d,int id);
 // The details column for a chest, framed like the other items' (gifts_ui.inc inventory_details).
 static void inventory_chest_details(const social_snapshot* d,int id){
@@ -183,6 +211,7 @@ static void inventory_chest_details(const social_snapshot* d,int id){
   igEndChild();igPopStyleColor(1);
 }
 static void inventory_chest_body(const social_snapshot* d,int id){
+  if(chest_pick_kind(id)==SOCIAL_CHEST_CHOICE){chest_choice_body(d,chest_pick_tier(id));return;}
   int kind=chest_pick_kind(id),tier=chest_pick_tier(id),held=d->wallet.chests[kind-1][tier-1];
   ImVec2 room,at;igGetContentRegionAvail(&room);igGetCursorScreenPos(&at);float art=fminf(180,room.x*.7f);igDummy((ImVec2){room.x,art*.8f});
   chest_draw(igGetWindowDrawList(),(ImVec2){at.x+room.x*.5f,at.y+art*.42f},art,kind,tier,0,.2f+.1f*sinf((float)igGetTime()*2.5f),1,(float)igGetTime());

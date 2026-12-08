@@ -1,3 +1,12 @@
+/*
+ * File:   app/src/ui/sticker_ui.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-07
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - sticker_draw_on draws on any draw list (sticker reactions over snake heads use the foreground one).
+ */
 // Stickers (backend stickers.go). A sticker is a picture of up to 512 px a player sends as a chat message of its own
 // (the message's text, "Sent a sticker", is what older clients show). Each player has a list: the ones they made and
 // the ones they added from a message ("Add to my stickers", when its maker made it Public), up to the snapshot's
@@ -75,12 +84,17 @@ static sticker_picture* sticker_get(const social_sticker* st){
   return place;
 }
 // Draws a sticker fitted into a square of side at at (moving when animated). False while it is not there yet.
+static bool sticker_draw_on(ImDrawList* draw,const social_sticker* st,ImVec2 at,float side);
 static bool sticker_draw(const social_sticker* st,ImVec2 at,float side){
   ImVec2 max={at.x+side,at.y+side};if(!igIsRectVisible_Vec2(at,max))return true;
+  return sticker_draw_on(igGetWindowDrawList(),st,at,side);
+}
+// The same on any draw list (reactions over snake heads use the foreground one).
+static bool sticker_draw_on(ImDrawList* draw,const social_sticker* st,ImVec2 at,float side){
   sticker_picture* p=sticker_get(st);if(!p||p->state!=3)return false;
   float scale=fminf(side/p->w,side/p->h),w=p->w*scale,h=p->h*scale;ImVec2 a={roundf(at.x+(side-w)*.5f),roundf(at.y+(side-h)*.5f)},b={a.x+w,a.y+h};
   int frame=0;if(p->frames>1&&p->total>0){int t=(int)fmod(igGetTime()*1000,p->total);while(frame<p->frames-1&&p->ends[frame]<=t)frame++;}
-  ImDrawList* draw=igGetWindowDrawList();size_t area=(size_t)p->w*p->h;
+  size_t area=(size_t)p->w*p->h;
   if(picture_atlas_draw(draw,p->pixels+frame*area,p->w,p->h,a,b,0))return true;
   int before=(frame+p->frames-1)%p->frames;picture_atlas_draw(draw,p->pixels+before*area,p->w,p->h,a,b,0);return true;
 }

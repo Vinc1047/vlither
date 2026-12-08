@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/network/community_leaderboard.h
+ * Author: Vinc1047
+ * Added:  before 2026-12-05
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - Top Scores, Top Clans and the observers' leaderboard as the client reads them; score_board_entry mirrors
+ *    the backend's ScoreBoardEntry (client: Game Client, game_client.go).
+ */
 #ifndef COMMUNITY_LEADERBOARD_H
 #define COMMUNITY_LEADERBOARD_H
 #include <stdbool.h>
@@ -47,7 +57,8 @@ typedef struct score_board_entry { char name[MAX_NICKNAME_LEN + 1]; int score; c
      (mark: that score); estimated: timed by the observers from when they first saw the snake. */
   int games, mark; long long seconds, longest; bool estimated, rough; /* rough: [ROUGH], too little of the game was seen to time it well */
   int place; /* a search's result: its place on the whole board (1 the first), 0 otherwise */
-  bool quick_proof; /* Quickest Rankers: this goal has a proof or a retained expiry summary. */ } score_board_entry;
+  bool quick_proof; /* Quickest Rankers: this goal has a proof or a retained expiry summary. */
+  unsigned char client; bool client_hidden; /* Game Client (backend game_client.go): 1 PC, 2 Mobile, 3 Extension, 4 3rd party, 5 Vlither (old report); hidden by its player */ } score_board_entry;
 // period 3: one past day's board (day: its start, UTC), chosen in the calendar; the backend keeps 62 days.
 #define SCORE_BOARD_DATE 3
 #define CLAN_BOARD_ALL_TIME 4
@@ -105,7 +116,7 @@ typedef struct clan_board_entry { char key[12], tag[15], name[64], tags[4][15]; 
   int invalid; /* its games in the period left out of its score: [BOTTED] or [RIVALLESS] (clan_invalid_want) */
   long long invalid_points; float invalid_share; /* their points together, and that as a % of all its games' points then */
   int region; /* the clan's region (1 to 6), 0 none */
-  int real_points, nerfed_points; int level; /* a Vlither-Social clan's level (backend clan_levels.go) */ /* of points: its clean games' and its [RIVALLESS]-only games' (at 10% of their score) */ } clan_board_entry;
+  int real_points, nerfed_points, lost_points; int level; /* a Vlither-Social clan's level (backend clan_levels.go) */ /* of points: its clean games' and its [RIVALLESS]-only games' (at 10% of their score) */ } clan_board_entry;
 typedef struct clan_board_claimable { unsigned id; char name[64], tag[15], tags[2][15]; int tag_count; unsigned color; bool has_color; int region; /* 1 to 6, 0 not set */ unsigned paused; /* the Vlither-Social clan of its tag it is paused for (backend clan_twins.go), 0 none */ char paused_tag[15], paused_name[64]; } clan_board_claimable;
 typedef struct clan_board { clan_board_entry entries[CLAN_BOARD_ENTRIES]; int count; clan_board_claimable claimable[CLAN_BOARD_CLAIMABLE]; int claimable_count;
   int period, region; long long day; bool refreshing, answered; char status[96]; double last_request_at; } clan_board;
@@ -168,6 +179,9 @@ const score_dispute* score_dispute_want(const char* record, bool again);
 #define SCORE_GROWTH_POINTS 64
 typedef struct score_growth { char record[96]; int mark, count, base, seconds[SCORE_GROWTH_POINTS], points[SCORE_GROWTH_POINTS]; bool estimated, detailed, answered, failed; } score_growth;
 const score_growth* score_growth_want(const char* record, int mark);
+// A game's client its player hides (GET /v1/score-client, signed in): only admins and that player are told.
+typedef struct score_client { char record[96]; int client; bool answered, failed; } score_client;
+const score_client* score_client_want(const char* record, const char* token);
 // A clan's Insights for a period (GET /v1/clan-insights, signed in): its average daily points, the average player's
 // share of its score, a player's play time on a day they play and a game's length (seconds). refused: the clan keeps
 // them to its members. period as the clan board's (0 day, 1 week, 2 month, CLAN_BOARD_ALL_TIME).
@@ -199,8 +213,14 @@ void clan_invalid_invalidate(void);
 #define PLAYER_GAMES_MAX 200
 typedef struct player_game { char name[32], server[COMMUNITY_SERVER_KEY_LEN]; int score; long long at; bool flagged; score_flags flags; } player_game;
 // private_count: of the kept ones, how many were played anonymously (counted on the profile, never listed).
-typedef struct player_games { player_game games[PLAYER_GAMES_MAX]; int count, mark, days, private_count; unsigned account, reserved; bool refreshing, answered; double last_request_at; } player_games;
+// B5: asked 10 at a time (limit, player_games_more adds 10); total: how many the backend has, 0 from an old backend.
+// One list per mark is kept for the same player, so going back to a milestone shows it at once.
+#define PLAYER_GAMES_PAGE 10
+typedef struct player_games { player_game games[PLAYER_GAMES_MAX]; int count, mark, days, private_count, limit, total; unsigned account, reserved; bool refreshing, answered; double last_request_at; } player_games;
 const player_games* player_games_want(unsigned account, unsigned reserved, int mark);
+void player_games_more(unsigned account, unsigned reserved, int mark);
+// The total of a list already asked for, -1 when there is none (nothing is asked for).
+int player_games_known(unsigned account, unsigned reserved, int mark);
 // Asks again at the next want (an approval changed the flags).
 void player_games_invalidate(void);
 typedef struct clan_board_art {unsigned id;bool has_icon,has_banner;uint32_t icon[64*64],banner[512*128];} clan_board_art;
@@ -213,7 +233,7 @@ const clan_board_art* clan_board_art_want(unsigned id);
 int clan_leagues_visible(const char* token);
 #define CLAN_LEAGUE_ROWS 200
 // stash, quest_points: the reward the clan would get if the season ended now. next: the league its points take it to.
-typedef struct clan_league_row { char key[12], tag[15], name[64]; unsigned team, claimable, color; bool has_color; int region, level, league, next, points, place, stash, quest_points; } clan_league_row;
+typedef struct clan_league_row { char key[12], tag[15], name[64]; unsigned team, claimable, color; bool has_color; int region, level, league, next, points, place, stash, quest_points, season_players; } clan_league_row;
 typedef struct clan_leagues { clan_league_row rows[CLAN_LEAGUE_ROWS]; int count, season, region; long long start, end, now; bool preseason;
   int up[3], stay[3], minimum; /* per league from Silver */
   bool refreshing, answered, failed; double last_request_at; } clan_leagues;
@@ -242,5 +262,25 @@ typedef struct reserved_clan_games { char key[12], tag[15], name[64]; reserved_c
 typedef struct reserved_clans { unsigned reserved; char clan[12]; reserved_clan_games clans[RESERVED_CLANS_MAX]; int count; bool refreshing, answered, failed; } reserved_clans;
 // Asks for that account's clans (again when another account or clan is asked for); the answer at a later want.
 const reserved_clans* reserved_clans_want(unsigned reserved, const char* clan, const char* token);
+
+// Clan achievements (backend clan_achievements.go, GET /v1/clan-achievements, feature set 4 K2/A6). key: "t<id>" a
+// Vlither clan, "c<id>" a claimable one. Stages per achievement: Bronze first, 1 to 4 of them. A player's stage 0-4
+// per achievement in the list's order. metrics: what each achievement counts, by its metric number, in English.
+#define CLAN_ACH_MAX 30
+#define CLAN_ACH_PLAYERS 120
+#define CLAN_ACH_METRICS 8
+typedef struct clan_ach { unsigned id; char name[40]; int metric, stage_count; long long stages[4]; bool is_default; } clan_ach;
+typedef struct clan_ach_player { unsigned account, reserved; char name[64]; long long values[CLAN_ACH_MAX]; unsigned char stages[CLAN_ACH_MAX]; } clan_ach_player;
+typedef struct clan_achievements { char key[16]; clan_ach list[CLAN_ACH_MAX]; int count; clan_ach_player players[CLAN_ACH_PLAYERS]; int player_count;
+  char metrics[CLAN_ACH_METRICS][32]; int metric_count, slots, max_slots, slot_cost; bool hidden, can_edit, claimable;
+  bool refreshing, answered, failed; double last_request_at; } clan_achievements;
+const clan_achievements* clan_achievements_want(const char* key, const char* token);
+// Asks again at the next want (after a save, delete, slot or privacy change).
+void clan_achievements_invalidate(void);
+// A player's badges for their profile (?account=): every clan achievement they reached a stage of. former: greyed.
+#define CLAN_BADGES_MAX 40
+typedef struct clan_badge { char tag[15], clan_name[64], name[40]; int metric, stage; long long value; bool former; } clan_badge;
+typedef struct clan_badges { unsigned account; clan_badge list[CLAN_BADGES_MAX]; int count; bool hidden, refreshing, answered; double last_request_at; } clan_badges;
+const clan_badges* clan_badges_want(unsigned account, const char* token);
 
 #endif

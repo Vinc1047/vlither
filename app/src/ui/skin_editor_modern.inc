@@ -35,7 +35,10 @@ static void editor_preview(tenv* env,bool accessory_tab){
  ImVec2 centre={at.x+room.x*.5f,at.y+room.y*.5f};editor_view* v=&editor_view_now;
  if(v->zoom!=1||v->x!=centre.x||v->y!=centre.y)for(int i=first;i<draw->VtxBuffer.Size;i++){ImDrawVert* p=&draw->VtxBuffer.Data[i];p->pos.x=centre.x+(p->pos.x-v->x)*v->zoom;p->pos.y=centre.y+(p->pos.y-v->y)*v->zoom;}
  // The controls, over the preview's own item.
- igSetNextItemAllowOverlap();igInvisibleButton("##skin_preview_view",room,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);
+#ifndef __ANDROID__
+ igSetNextItemAllowOverlap();
+#endif
+ igInvisibleButton("##skin_preview_view",room,ImGuiButtonFlags_MouseButtonLeft|ImGuiButtonFlags_MouseButtonMiddle);touch_controls_canvas(true);
  bool hot=igIsItemHovered(0);ImGuiIO* io=igGetIO_Nil();bool used=false;
  if(hot&&io->MouseWheel!=0){igSetKeyOwner(ImGuiKey_MouseWheelY,igGetItemID(),ImGuiInputFlags_LockThisFrame);editor_view_started=-1;
    float zoom=fmaxf(.5f,fminf(8,v->zoom*powf(1.15f,io->MouseWheel)));ImVec2 m=io->MousePos;float px=v->x+(m.x-centre.x)/v->zoom,py=v->y+(m.y-centre.y)/v->zoom;

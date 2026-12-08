@@ -79,14 +79,16 @@ static void account_card_draw(unsigned slot,bool current,bool in_game,int wait,i
   igSetCursorScreenPos((ImVec2){at.x+r*2+10,at.y});igBeginGroup();
   igTextUnformatted(name,NULL);
   if(c->verified){igSameLine(0,6);igTextColored((ImVec4){.35f,.7f,1,1},"%s","\xEE\xA8\x90");}
-  if(c->vip){igSameLine(0,6);ImVec2 g;igGetCursorScreenPos(&g);float gem=igGetFontSize()*.85f;ui_social_vip_icon(g.x,g.y+2,gem);igDummy((ImVec2){gem,gem});}
+  if(c->vip){igSameLine(0,6);ImVec2 g;igGetCursorScreenPos(&g);float gem=igGetFontSize()*.85f;ui_social_vip_icon(g.x,g.y+2,gem,0);igDummy((ImVec2){gem,gem});}
   igTextDisabled("@%s",c->handle[0]?c->handle:"?");
   if(current){igSameLine(0,8);igTextColored((ImVec4){.45f,.8f,1,1},"%s",LocalizeText("TEXT_ACCOUNTS_CURRENT"));}
   igEndGroup();
   // Log in (another account), Log out (never the last one).
   const char* login=LocalizeLabel("TEXT_ACCOUNTS_LOGIN");const char* logout=LocalizeLabel("TEXT_ACCOUNTS_LOGOUT");
-  float row=(current?0:action_width(login)+igGetStyle()->ItemSpacing.x)+action_width(logout);ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,room.x-row));
-  if(!current){char label[96];if(wait)snprintf(label,sizeof(label),"%s (%ds)###login",LocalizeText("TEXT_ACCOUNTS_LOGIN"),wait);else snprintf(label,sizeof(label),"%s",login);
+  // Measure the label actually drawn: with the countdown it is wider than plain Log in.
+  char label[96];if(wait)snprintf(label,sizeof(label),"%s (%ds)###login",LocalizeText("TEXT_ACCOUNTS_LOGIN"),wait);else snprintf(label,sizeof(label),"%s",login);
+  float row=(current?0:action_width(label)+igGetStyle()->ItemSpacing.x)+action_width(logout);ImVec2 room;igGetContentRegionAvail(&room);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,room.x-row));
+  if(!current){
     igBeginDisabled(wait>0||in_game);if(colored_action(label,true))accounts_switch(slot);igEndDisabled();
     if(in_game&&igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",LocalizeText("TEXT_ACCOUNTS_IN_GAME"));igSameLine(0,-1);}
   igBeginDisabled(signed_in<=1||in_game);

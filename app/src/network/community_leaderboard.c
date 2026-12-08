@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/network/community_leaderboard.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-05
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - HTTPS goes through WinHTTP jobs (social_https.h) on Windows and the mobile port; other builds answer "failed".
+ *  - The *_want functions are called every frame: they return the cached answer and start at most one job each.
+ */
 #include <ctype.h>
 #include "../localization.h"
 #include "community_leaderboard.h"
@@ -199,6 +209,8 @@ static bool parse_score_entry(struct mg_str body, int i, score_board_entry* e) {
   snprintf(path, sizeof(path), "$.entries[%d].rough", i); mg_json_get_bool(body, path, &e->rough);
   value = 0; snprintf(path, sizeof(path), "$.entries[%d].longest", i); if (mg_json_get_num(body, path, &value)) e->longest = (long long) value;
   value = 0; snprintf(path, sizeof(path), "$.entries[%d].place", i); if (mg_json_get_num(body, path, &value)) e->place = (int) value;
+  value = 0; snprintf(path, sizeof(path), "$.entries[%d].client", i); if (mg_json_get_num(body, path, &value) && value >= 0 && value <= 255) e->client = (unsigned char) value;
+  snprintf(path, sizeof(path), "$.entries[%d].clientHidden", i); mg_json_get_bool(body, path, &e->client_hidden);
   return true;
 }
 // A page of the board: in place of the one shown, or (Load more) after its entries.
@@ -429,7 +441,7 @@ static bool parse_clan_board(clan_board* into, struct mg_str body) {
     CLAN_NUM("team", e->team) CLAN_NUM("claimable", e->claimable) CLAN_NUM("players", e->players) CLAN_NUM("games", e->games)
     CLAN_NUM("score50k", e->score_50k) CLAN_NUM("score100k", e->score_100k) CLAN_NUM("score300k", e->score_300k) CLAN_NUM("best", e->best)
     value = -1; snprintf(path, sizeof(path), "$.clans[%d].color", i); if (mg_json_get_num(body, path, &value) && value >= 0) { e->color = (unsigned) value; e->has_color = true; }
-    CLAN_NUM("points", e->points) CLAN_NUM("region", e->region) CLAN_NUM("invalid", e->invalid) CLAN_NUM("realPoints", e->real_points) CLAN_NUM("nerfedPoints", e->nerfed_points) CLAN_NUM("level", e->level)
+    CLAN_NUM("points", e->points) CLAN_NUM("region", e->region) CLAN_NUM("invalid", e->invalid) CLAN_NUM("realPoints", e->real_points) CLAN_NUM("nerfedPoints", e->nerfed_points) CLAN_NUM("lostPoints", e->lost_points) CLAN_NUM("level", e->level)
     value = 0; snprintf(path, sizeof(path), "$.clans[%d].invalidPoints", i); if (mg_json_get_num(body, path, &value)) e->invalid_points = (long long) value;
     value = 0; snprintf(path, sizeof(path), "$.clans[%d].invalidShare", i); if (mg_json_get_num(body, path, &value)) e->invalid_share = (float) value;
     value = 0; snprintf(path, sizeof(path), "$.clans[%d].todayScore", i); if (mg_json_get_num(body, path, &value)) e->today_score = (long long) value;
@@ -805,6 +817,38 @@ const score_growth* score_growth_want(const char* record, int mark) {
   return &growth;
 }
 
+static score_client hidden_client;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+static social_https_job* client_job;
+#endif
+const score_client* score_client_want(const char* record, const char* token) {
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if (client_job && InterlockedCompareExchange(&client_job->done, 0, 0)) {
+    hidden_client.answered = true; hidden_client.failed = true;
+    if (client_job->status == 200 && client_job->response) {
+      double value = 0;
+      if (mg_json_get_num(mg_str_n(client_job->response, client_job->length), "$.client", &value)) { hidden_client.client = (int) value; hidden_client.failed = false; }
+    }
+    social_https_release(client_job); client_job = NULL;
+  }
+#endif
+  if (!strcmp(record, hidden_client.record)) return &hidden_client;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if (client_job) { social_https_release(client_job); client_job = NULL; }
+#endif
+  memset(&hidden_client, 0, sizeof(hidden_client)); snprintf(hidden_client.record, sizeof(hidden_client.record), "%s", record);
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  char origin[256], url[512], encoded[256] = {0}; social_identity_server(origin, sizeof(origin));
+  size_t length = mg_url_encode(record, strlen(record), encoded, sizeof(encoded) - 1); encoded[length < sizeof(encoded) ? length : sizeof(encoded) - 1] = 0;
+  snprintf(url, sizeof(url), "%s/v1/score-client?record=%s", origin, encoded);
+  client_job = social_https_begin(url, token ? token : "", NULL);
+  if (!client_job) { hidden_client.answered = true; hidden_client.failed = true; }
+#else
+  (void) token; hidden_client.answered = true; hidden_client.failed = true;
+#endif
+  return &hidden_client;
+}
+
 static clan_invalid_scores invalid_scores;
 // Which lists the answers belong to: a job begun before the clan, the period or the player changed is dropped.
 static unsigned invalid_generation;
@@ -920,41 +964,62 @@ void clan_invalid_open_player(const char* player) {
 }
 void clan_invalid_more_games(void) { if (!invalid_scores.games_loading && invalid_scores.game_count < invalid_scores.games_total) invalid_request(true); }
 
-static player_games games_of_player;
+static player_games games_of_player[3]; // one per mark: 50k, 100k, 300k
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
-static social_https_job* games_job;
+static social_https_job* games_job; static int games_slot;
 #endif
-void player_games_invalidate(void) { games_of_player.last_request_at = -1000; }
+static int player_games_slot(int mark) { return mark >= 300000 ? 2 : mark >= 100000 ? 1 : 0; }
+void player_games_invalidate(void) { for (int k = 0; k < 3; k++) games_of_player[k].last_request_at = -1000; }
+int player_games_known(unsigned account, unsigned reserved, int mark) {
+  const player_games* v = &games_of_player[player_games_slot(mark)];
+  return v->answered && v->account == account && v->reserved == reserved && v->mark == mark ? v->total : -1;
+}
+void player_games_more(unsigned account, unsigned reserved, int mark) {
+  player_games* v = &games_of_player[player_games_slot(mark)];
+  if (v->account != account || v->reserved != reserved || v->mark != mark || v->refreshing || v->limit >= PLAYER_GAMES_MAX) return;
+  v->limit += PLAYER_GAMES_PAGE; if (v->limit > PLAYER_GAMES_MAX) v->limit = PLAYER_GAMES_MAX;
+  v->last_request_at = -1000;
+}
 const player_games* player_games_want(unsigned account, unsigned reserved, int mark) {
-  player_games* v = &games_of_player;
+  player_games* v = &games_of_player[player_games_slot(mark)];
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
   if (games_job && InterlockedCompareExchange(&games_job->done, 0, 0)) {
-    v->refreshing = false; v->answered = true; v->count = 0;
+    player_games* w = &games_of_player[games_slot];
+    w->refreshing = false; w->answered = true; w->count = 0;
     if (games_job->status == 200 && games_job->response) {
       struct mg_str body = mg_str_n(games_job->response, games_job->length); double value = 0; char path[64];
-      if (mg_json_get_num(body, "$.days", &value)) v->days = (int) value;
-      value = 0; if (mg_json_get_num(body, "$.private", &value)) v->private_count = (int) value;
+      if (mg_json_get_num(body, "$.days", &value)) w->days = (int) value;
+      value = 0; if (mg_json_get_num(body, "$.private", &value)) w->private_count = (int) value;
+      value = 0; if (mg_json_get_num(body, "$.total", &value)) w->total = (int) value;
       for (int i = 0; i < PLAYER_GAMES_MAX; i++) {
-        player_game* g = &v->games[v->count]; memset(g, 0, sizeof(*g));
+        player_game* g = &w->games[w->count]; memset(g, 0, sizeof(*g));
         snprintf(path, sizeof(path), "$.games[%d].name", i); if (!copy_json_string(body, path, g->name, sizeof(g->name))) break;
         snprintf(path, sizeof(path), "$.games[%d].server", i); copy_json_string(body, path, g->server, sizeof(g->server));
         value = 0; snprintf(path, sizeof(path), "$.games[%d].score", i); mg_json_get_num(body, path, &value); g->score = (int) value;
         value = 0; snprintf(path, sizeof(path), "$.games[%d].at", i); mg_json_get_num(body, path, &value); g->at = (long long) value;
         snprintf(path, sizeof(path), "$.games[%d].flags", i); g->flagged = score_flags_parse(body, path, &g->flags);
-        v->count++;
+        w->count++;
       }
+      // an old backend sends all of them and no total
+      if (!w->total) w->total = w->count;
     }
     social_https_release(games_job); games_job = NULL;
   }
 #endif
   bool other = account != v->account || reserved != v->reserved || mark != v->mark || !v->last_request_at;
+  if (account != v->account || reserved != v->reserved) for (int k = 0; k < 3; k++) if (&games_of_player[k] != v) memset(&games_of_player[k], 0, sizeof(games_of_player[k]));
   if (v->refreshing || (!other && glfwGetTime() - v->last_request_at < CLAN_BOARD_REFRESH_SECONDS && glfwGetTime() >= v->last_request_at)) return v;
-  if (other) { v->answered = false; v->count = 0; }
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if (games_job) return v; // one list at a time; this one asks when that one is back
+#endif
+  if (other) { v->answered = false; v->count = v->total = 0; v->limit = PLAYER_GAMES_PAGE; }
+  if (v->limit < PLAYER_GAMES_PAGE) v->limit = PLAYER_GAMES_PAGE;
   v->account = account; v->reserved = reserved; v->mark = mark; v->last_request_at = glfwGetTime();
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
   char origin[256], url[512]; social_identity_server(origin, sizeof(origin));
-  if (account) snprintf(url, sizeof(url), "%s/v1/player-games?account=%u&mark=%d", origin, account, mark);
-  else snprintf(url, sizeof(url), "%s/v1/player-games?reserved=%u&mark=%d", origin, reserved, mark);
+  if (account) snprintf(url, sizeof(url), "%s/v1/player-games?account=%u&mark=%d&limit=%d", origin, account, mark, v->limit);
+  else snprintf(url, sizeof(url), "%s/v1/player-games?reserved=%u&mark=%d&limit=%d", origin, reserved, mark, v->limit);
+  games_slot = player_games_slot(mark);
   v->refreshing = (games_job = social_https_begin(url, "", NULL)) != NULL;
   if (!v->refreshing) v->answered = true;
 #else
@@ -1062,7 +1127,7 @@ static bool parse_clan_leagues(clan_leagues* into, struct mg_str body) {
 #define LEAGUE_NUM(field, out) value = 0; snprintf(path, sizeof(path), "$.clans[%d]." field, i); if (mg_json_get_num(body, path, &value)) out = (int)value;
     LEAGUE_NUM("team", r->team) LEAGUE_NUM("claimable", r->claimable) LEAGUE_NUM("region", r->region) LEAGUE_NUM("level", r->level)
     LEAGUE_NUM("league", r->league) LEAGUE_NUM("next", r->next) LEAGUE_NUM("points", r->points) LEAGUE_NUM("place", r->place)
-    LEAGUE_NUM("stash", r->stash) LEAGUE_NUM("questPoints", r->quest_points)
+    LEAGUE_NUM("stash", r->stash) LEAGUE_NUM("questPoints", r->quest_points) LEAGUE_NUM("seasonPlayers", r->season_players)
 #undef LEAGUE_NUM
     value = -1; snprintf(path, sizeof(path), "$.clans[%d].color", i); if (mg_json_get_num(body, path, &value) && value >= 0) { r->color = (unsigned)value; r->has_color = true; }
     if (r->league < 0 || r->league > 3) r->league = 0;
@@ -1230,4 +1295,105 @@ const reserved_clans* reserved_clans_want(unsigned reserved, const char* clan, c
   (void)token; r->answered = true; r->failed = true;
 #endif
   return r;
+}
+
+// Clan achievements (see community_leaderboard.h). One clan and one player's badges at a time.
+static clan_achievements clan_ach_view;
+static clan_badges clan_badge_view;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+static social_https_job *clan_ach_job, *clan_badge_job;
+static void parse_clan_achievements(clan_achievements* v, struct mg_str body) {
+  char path[96]; double value = 0;
+  v->count = v->player_count = v->metric_count = 0;
+  v->hidden = v->can_edit = v->claimable = false;
+  mg_json_get_bool(body, "$.hidden", &v->hidden); mg_json_get_bool(body, "$.canEdit", &v->can_edit); mg_json_get_bool(body, "$.claimable", &v->claimable);
+  v->slots = (int) mg_json_get_long(body, "$.slots", 0); v->max_slots = (int) mg_json_get_long(body, "$.maxSlots", 0); v->slot_cost = (int) mg_json_get_long(body, "$.slotCost", 0);
+  for (int i = 0; i < CLAN_ACH_METRICS; i++) {
+    snprintf(path, sizeof(path), "$.metrics[%d]", i);
+    if (!copy_json_string(body, path, v->metrics[i], sizeof(v->metrics[i]))) break;
+    v->metric_count++;
+  }
+  for (int i = 0; i < CLAN_ACH_MAX; i++) {
+    clan_ach* a = &v->list[v->count]; memset(a, 0, sizeof(*a));
+    snprintf(path, sizeof(path), "$.achievements[%d].name", i); if (!copy_json_string(body, path, a->name, sizeof(a->name))) break;
+    snprintf(path, sizeof(path), "$.achievements[%d].id", i); a->id = (unsigned) mg_json_get_long(body, path, 0);
+    snprintf(path, sizeof(path), "$.achievements[%d].metric", i); a->metric = (int) mg_json_get_long(body, path, 0);
+    snprintf(path, sizeof(path), "$.achievements[%d].default", i); mg_json_get_bool(body, path, &a->is_default);
+    for (int k = 0; k < 4; k++) { value = 0; snprintf(path, sizeof(path), "$.achievements[%d].stages[%d]", i, k); if (!mg_json_get_num(body, path, &value)) break; a->stages[k] = (long long) value; a->stage_count++; }
+    v->count++;
+  }
+  for (int i = 0; i < CLAN_ACH_PLAYERS; i++) {
+    clan_ach_player* p = &v->players[v->player_count]; memset(p, 0, sizeof(*p));
+    snprintf(path, sizeof(path), "$.players[%d].name", i); if (!copy_json_string(body, path, p->name, sizeof(p->name))) break;
+    snprintf(path, sizeof(path), "$.players[%d].account", i); p->account = (unsigned) mg_json_get_long(body, path, 0);
+    snprintf(path, sizeof(path), "$.players[%d].reserved", i); p->reserved = (unsigned) mg_json_get_long(body, path, 0);
+    for (int k = 0; k < v->count; k++) {
+      value = 0; snprintf(path, sizeof(path), "$.players[%d].values[%d]", i, k); mg_json_get_num(body, path, &value); p->values[k] = (long long) value;
+      snprintf(path, sizeof(path), "$.players[%d].stages[%d]", i, k); p->stages[k] = (unsigned char) mg_json_get_long(body, path, 0);
+    }
+    v->player_count++;
+  }
+}
+#endif
+const clan_achievements* clan_achievements_want(const char* key, const char* token) {
+  clan_achievements* v = &clan_ach_view;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if (clan_ach_job && InterlockedCompareExchange(&clan_ach_job->done, 0, 0)) {
+    social_https_job* job = clan_ach_job; clan_ach_job = NULL; v->refreshing = false; v->answered = true;
+    v->failed = job->status != 200 || !job->response;
+    if (!v->failed) parse_clan_achievements(v, mg_str_n(job->response, job->length));
+    social_https_release(job);
+  }
+#endif
+  if (!key || !key[0]) return v;
+  bool other = strcmp(key, v->key) != 0 || !v->last_request_at;
+  if (v->refreshing || (!other && glfwGetTime() - v->last_request_at < CLAN_BOARD_REFRESH_SECONDS && glfwGetTime() >= v->last_request_at)) return v;
+  if (other) { v->answered = v->failed = false; v->count = v->player_count = 0; snprintf(v->key, sizeof(v->key), "%s", key); }
+  v->last_request_at = glfwGetTime();
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  char origin[256], url[384]; social_identity_server(origin, sizeof(origin)); snprintf(url, sizeof(url), "%s/v1/clan-achievements?clan=%s", origin, v->key);
+  v->refreshing = (clan_ach_job = social_https_begin(url, token ? token : "", NULL)) != NULL;
+  if (!v->refreshing) { v->answered = true; v->failed = true; }
+#else
+  (void) token; v->answered = true; v->failed = true;
+#endif
+  return v;
+}
+void clan_achievements_invalidate(void) { clan_ach_view.last_request_at = -1e9; clan_badge_view.last_request_at = -1e9; }
+const clan_badges* clan_badges_want(unsigned account, const char* token) {
+  clan_badges* b = &clan_badge_view;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  if (clan_badge_job && InterlockedCompareExchange(&clan_badge_job->done, 0, 0)) {
+    social_https_job* job = clan_badge_job; clan_badge_job = NULL; b->refreshing = false; b->answered = true; b->count = 0; b->hidden = false;
+    if (job->status == 200 && job->response) {
+      struct mg_str body = mg_str_n(job->response, job->length); char path[64];
+      mg_json_get_bool(body, "$.hidden", &b->hidden);
+      for (int i = 0; i < CLAN_BADGES_MAX; i++) {
+        clan_badge* x = &b->list[b->count]; memset(x, 0, sizeof(*x));
+        snprintf(path, sizeof(path), "$.badges[%d].name", i); if (!copy_json_string(body, path, x->name, sizeof(x->name))) break;
+        snprintf(path, sizeof(path), "$.badges[%d].tag", i); copy_json_string(body, path, x->tag, sizeof(x->tag));
+        snprintf(path, sizeof(path), "$.badges[%d].clanName", i); copy_json_string(body, path, x->clan_name, sizeof(x->clan_name));
+        snprintf(path, sizeof(path), "$.badges[%d].metric", i); x->metric = (int) mg_json_get_long(body, path, 0);
+        snprintf(path, sizeof(path), "$.badges[%d].stage", i); x->stage = (int) mg_json_get_long(body, path, 0);
+        snprintf(path, sizeof(path), "$.badges[%d].value", i); x->value = mg_json_get_long(body, path, 0);
+        snprintf(path, sizeof(path), "$.badges[%d].former", i); mg_json_get_bool(body, path, &x->former);
+        b->count++;
+      }
+    }
+    social_https_release(job);
+  }
+#endif
+  if (!account) return b;
+  bool other = account != b->account || !b->last_request_at;
+  if (b->refreshing || (!other && glfwGetTime() - b->last_request_at < CLAN_BOARD_REFRESH_SECONDS && glfwGetTime() >= b->last_request_at)) return b;
+  if (other) { b->answered = false; b->count = 0; b->account = account; }
+  b->last_request_at = glfwGetTime();
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  char origin[256], url[384]; social_identity_server(origin, sizeof(origin)); snprintf(url, sizeof(url), "%s/v1/clan-achievements?account=%u", origin, account);
+  b->refreshing = (clan_badge_job = social_https_begin(url, token ? token : "", NULL)) != NULL;
+  if (!b->refreshing) b->answered = true;
+#else
+  (void) token; b->answered = true;
+#endif
+  return b;
 }

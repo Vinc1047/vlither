@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/game/user_settings.h
+ * Original author: for-loop9
+ * Modified by: Vinc1047
+ * Added:  2026-01-25
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - player settings struct
+ */
 #ifndef USER_SETTINGS_H
 #define USER_SETTINGS_H
 
@@ -122,7 +132,15 @@ static inline bool background_fx_valid(const background_fx* fx) {
 }
 
 // The touch controls that can be moved: the fixed joystick, the boost button, the zoom buttons (a pair).
-enum { TOUCH_PLACE_STICK, TOUCH_PLACE_BOOST, TOUCH_PLACE_ZOOM, TOUCH_PLACES };
+enum { TOUCH_PLACE_STICK, TOUCH_PLACE_BOOST, TOUCH_PLACE_ZOOM_OUT, TOUCH_PLACES };
+enum { TOUCH_BUTTON_BOOST, TOUCH_BUTTON_ZOOM_IN, TOUCH_BUTTON_ZOOM_OUT, TOUCH_BUTTONS };
+enum { TOUCH_SHAPE_CIRCLE, TOUCH_SHAPE_ROUNDED, TOUCH_SHAPE_SQUARE, TOUCH_SHAPE_DIAMOND, TOUCH_SHAPE_HEXAGON,
+       TOUCH_SHAPE_CUSTOM, TOUCH_SHAPES };
+#define TOUCH_SHAPE_SIZE 16
+typedef struct touch_button_style {
+  uint32_t shape;
+  uint16_t rows[TOUCH_SHAPE_SIZE];
+} touch_button_style;
 typedef struct hotkey {
   int key;
   bool active;
@@ -279,7 +297,7 @@ typedef struct user_settings {
   bool incognito;
   // Hotkeys added later, valid while extra_hotkeys_signature is set.
   hotkey save_that_hotkey;   // keeps the last save_that_seconds of gameplay as a clip
-  int save_that_seconds;     // 5 to 30, to 60 for VIP members; Save That is for verified accounts
+  int save_that_seconds;     // 5 up to the VIP level's reach (30 to 320, killcam.c save_that_max); verified accounts only
   // Hides what is drawn over the game, for screenshots. active: something is hidden;
   // mode: which press it is at (HIDE_UI_*).
   hotkey hide_ui_hotkey;
@@ -534,7 +552,7 @@ typedef struct user_settings {
   // On unless the player turns them off (My Profile -> Region & Language). Unset in a file from before it.
   uint32_t reward_fx_signature;
   bool reward_fx;
-  // Touch controls (the Android client only, Settings -> General -> Controls -> Touch Controls, 2026-11-28): how a
+  // Touch controls (the Android client only, Settings -> General -> Mobile, 2026-11-28): how a
   // finger steers (TOUCH_STEER_*), the joystick's and buttons' size (0 small, 1 medium, 2 large), where the boost
   // button sits (TOUCH_BOOST_*), how the view zooms (TOUCH_ZOOM_*) and how opaque the controls are (20..100 %).
   uint32_t touch_signature;
@@ -544,7 +562,28 @@ typedef struct user_settings {
   uint32_t touch_place_signature;
   float touch_place[TOUCH_PLACES][2];
   bool touch_laser[2];
+  uint32_t interaction_signature;
+  hotkey interaction_hotkey;
+  uint8_t interaction_slots[10];
+  int interaction_style;
+  float touch_zoom_in_place[2];
+  touch_button_style touch_buttons[TOUCH_BUTTONS];
+#ifdef __ANDROID__
+  float mobile_refresh_rate; // 0 lets Android choose
+  bool mobile_refresh_custom;
+  int mobile_social_button_scale;
+#endif
+  // Interaction (2026-12-07, R1): a sticker per key for SVIP, 0 for the key's emoji. Older files read it as all 0.
+  uint64_t interaction_stickers[10];
+  // Inventory notifications (2026-12-07): muted unless the player turns them on in the Inventory. Older files read false.
+  bool inventory_unmuted;
 } user_settings;
+#ifdef __ANDROID__
+enum { MOBILE_SOCIAL_BUTTON_SCALE_DEFAULT = 150 };
+#endif
+#define INTERACTION_SIGNATURE 0x494e5431
+enum { INTERACTION_SLOTS=10, INTERACTION_REACTIONS=32 };
+enum { INTERACTION_GRID, INTERACTION_BAR, INTERACTION_STYLES };
 #define TOUCH_SIGNATURE 0x54434831
 #define TOUCH_PLACE_SIGNATURE 0x54504c31
 enum { TOUCH_STEER_FLOATING, TOUCH_STEER_FIXED, TOUCH_STEER_FINGER, TOUCH_STEERS };
@@ -569,8 +608,8 @@ static inline int user_settings_action_default(int action){const int keys[]={TKE
 static inline bool user_settings_binding_used(const user_settings* s,const hotkey* except,int key){
  if(key<0)return false;
  for(int i=0;i<NUM_HOTKEYS;i++)if(s->hotkeys+i!=except&&s->hotkeys[i].key==key)return true;
- const hotkey* extra[]={&s->head_marker_hotkey,&s->chat_hotkey,&s->save_that_hotkey,&s->team_menu_hotkey,&s->clone_skin_hotkey,&s->record_hotkey,&s->reverse_steering_hotkey};
- for(int i=0;i<7;i++)if(extra[i]!=except&&extra[i]->key==key)return true;
+ const hotkey* extra[]={&s->head_marker_hotkey,&s->chat_hotkey,&s->save_that_hotkey,&s->team_menu_hotkey,&s->clone_skin_hotkey,&s->record_hotkey,&s->reverse_steering_hotkey,&s->interaction_hotkey};
+ for(size_t i=0;i<sizeof(extra)/sizeof(extra[0]);i++)if(extra[i]!=except&&extra[i]->key==key)return true;
  if(s->game_actions_signature==GAME_ACTIONS_SIGNATURE)for(int i=0;i<GAME_ACTION_COUNT;i++)if(s->game_actions+i!=except&&s->game_actions[i].key==key)return true;
  return false;
 }

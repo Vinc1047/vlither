@@ -403,9 +403,8 @@ int clip_viewer_update(tcontext* ctx, clip_viewer* v) {
   LONG seq = InterlockedCompareExchange(&v->latest_seq, 0, 0);
   if (seq != v->shown_seq) {
     EnterCriticalSection(&v->lock);
-    animated_texture_upload(ctx, v->tex_holder, v->latest);
+    if (animated_texture_upload(ctx, v->tex_holder, v->latest)) v->shown_seq = seq;
     LeaveCriticalSection(&v->lock);
-    v->shown_seq = seq;
   }
   return 1;
 }

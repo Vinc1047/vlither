@@ -62,7 +62,7 @@ static void cursor_editor_popup(tenv* env){
   if(cursor_edit.source&&changed){cursor_image_render(cursor_edit.source,cursor_edit.w,cursor_edit.h,cursor_edit.crop,cursor_edit.angle,cursor_edit.flip_x,cursor_edit.flip_y,cursor_edit.size,cursor_edit.pixels);cursor_edit.hash=0;cursor_edit.dirty=false;}
   cursor_editor_draw_preview(draw,settings,at,(ImVec2){at.x+side,at.y+side});
   ImDrawList_AddRect(draw,(ImVec2){at.x-6,at.y-6},(ImVec2){at.x+side+6,at.y+side+6},igGetColorU32_Col(ImGuiCol_Border,1),6,0,1);
-  igInvisibleButton("##cursor_hotspot_preview",(ImVec2){side,side},0);
+  igInvisibleButton("##cursor_hotspot_preview",(ImVec2){side,side},0);touch_controls_canvas(false);
   if(igIsItemActive()&&igGetIO_Nil()->MouseDown[0]){ImVec2 mouse=igGetIO_Nil()->MousePos;for(int c=0;c<2;c++){float value=((c?mouse.y:mouse.x)-(c?at.y:at.x))/side;cursor_edit.hot[c]=fminf(1,fmaxf(0,value));}}
   ImVec2 target={at.x+cursor_edit.hot[0]*side,at.y+cursor_edit.hot[1]*side};ImDrawList_AddLine(draw,(ImVec2){target.x-7,target.y},(ImVec2){target.x+7,target.y},0xff5555ff,2);ImDrawList_AddLine(draw,(ImVec2){target.x,target.y-7},(ImVec2){target.x,target.y+7},0xff5555ff,2);
   igSpacing();igTextDisabled("%d x %d px",cursor_edit.size,cursor_edit.size);

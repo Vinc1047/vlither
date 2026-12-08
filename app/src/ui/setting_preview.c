@@ -12,6 +12,9 @@ static bool window_open;
 static bool placed;
 static const char* shown_id;
 static int shown_mode;
+#ifdef __ANDROID__
+static float touch_zoom = 1;
+#endif
 // The frame a settings popup last drew the world in itself (setting_preview_embed).
 static int embedded_frame = -10;
 
@@ -20,11 +23,17 @@ void setting_preview_open(const char* text_id, int mode) {
   shown_mode = mode;
   window_open = true;
   placed = false;
+#ifdef __ANDROID__
+  touch_zoom = 1;
+#endif
 }
 
 void setting_preview_close(tenv* env) {
   window_open = false;
   preview_world_close(env);
+#ifdef __ANDROID__
+  touch_zoom = 1;
+#endif
 }
 
 // The little world, drawn into a part of the present window of the size given. False when it could not be.
@@ -47,9 +56,28 @@ static bool preview_area(tenv* env, const char* id, int mode, float width, float
                         (ImVec2){at.x / full_x, at.y / full_y}, (ImVec2){end.x / full_x, end.y / full_y}, 0xffffffff);
   // What the game draws over its picture (the spine, names) lands here, on this window.
   igPushClipRect(at, end, true);
-  bool drawn = preview_world_frame(env, id, mode < 0 ? 0 : mode, at.x, at.y, width, height);
+  float zoom = 1;
+#ifdef __ANDROID__
+  zoom = touch_zoom;
+#endif
+  bool drawn = preview_world_frame(env, id, mode < 0 ? 0 : mode, at.x, at.y, width, height, zoom);
   igPopClipRect();
   ImDrawList_AddRect(draw, at, end, 0xff5a5048, 0, 0, 1);
+#ifdef __ANDROID__
+  if (drawn && width >= 96 && height >= 54) {
+    ImVec2 after;
+    igGetCursorScreenPos(&after);
+    float side = fminf(igGetFrameHeight() * 1.3f, height * .33f);
+    igPushID_Str(id);
+    igSetCursorScreenPos((ImVec2){end.x - side * 2 - 12, end.y - side - 6});
+    if (igButton("+##preview_zoom_in", (ImVec2){side, side})) touch_zoom = fminf(2.8f, touch_zoom * 1.25f);
+    igSetCursorScreenPos((ImVec2){end.x - side - 6, end.y - side - 6});
+    if (igButton("-##preview_zoom_out", (ImVec2){side, side})) touch_zoom = fmaxf(.45f, touch_zoom / 1.25f);
+    igPopID();
+    igSetCursorScreenPos(after);
+    igDummy((ImVec2){0, 0});
+  }
+#endif
   return drawn;
 }
 
@@ -65,6 +93,9 @@ void setting_preview_window(tenv* env) {
   if (!window_open || !shown_id || env->usr->gdata.conn != DISCONNECTED) {
     // Left alone while a settings popup is showing the world in itself.
     window_open = false;
+#ifndef __ANDROID__
+    if (preview_world_benchmark_active() && env->usr->gdata.conn == DISCONNECTED) return;
+#endif
     if (igGetFrameCount() - embedded_frame > 1 || env->usr->gdata.conn != DISCONNECTED) preview_world_close(env);
     return;
   }

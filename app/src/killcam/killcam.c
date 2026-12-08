@@ -1,3 +1,14 @@
+/*
+ * File:   app/src/killcam/killcam.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - kill clips, Save That and Full Recording; FPS cap and Save That reach follow the VIP level (vip_rate_cap, save_that_max)
+ *  - My Clips lists only the signed-in account's clips (clip_owners.txt); every new place that saves a clip must call killcam_clip_owner_set
+ *  - frames are compressed by encoder threads (encode_step) and taken by the worker in order; queue entries are found by pixels, not index
+ */
 #include "../game/hotkey_binding.h"
 #include "killcam.h"
 #include "../windows_cursor.h"
@@ -17,6 +28,9 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <windows.h>
+#endif
 #endif
 
 #include "../localization.h"
@@ -40,8 +54,7 @@
 #include "../network/server.h"
 #include "../../../thermite/src/external/stb/stb_image.h"
 
-#define CLIP_FOLDER "clips"
-#define SESSION_FOLDER "clips/session"
+#define SESSION_FOLDER CLIP_FOLDER "/session"
 #define MAX_CLIPS 64
 #define MAX_CLIP_SECONDS 60
 #define MOMENT_LOG 256
@@ -49,7 +62,10 @@
 #define THUMB_H 36
 #define SAVED_THUMB_W 256
 #define SAVED_THUMB_H 144
-#define RAW_QUEUE 3
+// Frames waiting to be compressed or being compressed. raw_limit (set at start) is what is used of it.
+#define RAW_QUEUE 10
+#define RAW_QUEUE_BYTES ((size_t)200 * 1024 * 1024)
+#define ENCODERS_MAX 5
 // Icon font: a film strip, an open folder.
 #define ICON_FILM "\ue913"
 #define ICON_FOLDER "\ue930"
@@ -82,12 +98,17 @@ typedef struct raw_frame {
   uint8_t* pixels;
   int width, height;
   double time;
+  // Filled by whichever thread compresses it (encode_step); the worker takes the frames in order once done.
+  int state;  // RAW_WAITING, RAW_ENCODING, RAW_DONE
+  uint8_t* jpeg;
+  size_t length;
 } raw_frame;
+enum { RAW_WAITING, RAW_ENCODING, RAW_DONE };
 
 // ---- threads --------------------------------------------------------------
 #ifdef _WIN32
 static CRITICAL_SECTION lock_handle;
-static HANDLE worker_handle;
+static HANDLE worker_handle, encoder_handles[ENCODERS_MAX];
 static void lock_init(void) { InitializeCriticalSection(&lock_handle); }
 static void lock(void) { EnterCriticalSection(&lock_handle); }
 static void unlock(void) { LeaveCriticalSection(&lock_handle); }
@@ -95,7 +116,7 @@ static void nap(void) { Sleep(4); }
 static void make_folder(const char* path) { _mkdir(path); }
 #else
 static pthread_mutex_t lock_handle = PTHREAD_MUTEX_INITIALIZER;
-static pthread_t worker_handle;
+static pthread_t worker_handle, encoder_handles[ENCODERS_MAX];
 static void lock_init(void) {}
 static void lock(void) { pthread_mutex_lock(&lock_handle); }
 static void unlock(void) { pthread_mutex_unlock(&lock_handle); }
@@ -255,18 +276,42 @@ static void full_write(const char* base, const uint8_t* jpeg, size_t length, int
   }
 }
 
+// Compresses the oldest frame nobody has taken yet; false when there was none. Run by the encoders and the worker:
+// stb needs 60 ms for a 1080p frame and 230 ms at 4K, so Full quality on one thread made clips of 4-17 frames a second.
+static bool encode_step(void) {
+  lock();
+  raw_frame* job = NULL;
+  for (int i = 0; i < shared.raw_count && !job; i++)
+    if (shared.raw[i].state == RAW_WAITING) job = &shared.raw[i];
+  if (!job) { unlock(); return false; }
+  job->state = RAW_ENCODING;
+  raw_frame frame = *job;
+  int quality = shared.jpeg_quality;
+  bool watermark = shared.watermark;
+  unlock();
+  if (watermark) watermark_apply(frame.pixels, frame.width, frame.height);
+  size_t length = 0;
+  uint8_t* jpeg = clip_encode_jpeg(frame.pixels, frame.width, frame.height, quality, &length);
+  jpeg = clip_privacy_jpeg(jpeg, &length, &frame.privacy);
+  // The worker moves the queue along meanwhile: found again by its pixels.
+  lock();
+  for (int i = 0; i < shared.raw_count; i++)
+    if (shared.raw[i].pixels == frame.pixels) { shared.raw[i].jpeg = jpeg; shared.raw[i].length = length; shared.raw[i].state = RAW_DONE; jpeg = NULL; break; }
+  unlock();
+  free(jpeg);
+  return true;
+}
+
 static void worker_step(void) {
   raw_frame frame = {0};
   double keep;
-  int quality;
   lock();
-  if (shared.raw_count) {
+  if (shared.raw_count && shared.raw[0].state == RAW_DONE) {
     frame = shared.raw[0];
     memmove(shared.raw, shared.raw + 1, (--shared.raw_count) * sizeof(shared.raw[0]));
   }
+  bool waiting = !frame.pixels && shared.raw_count && shared.raw[0].state != RAW_DONE;
   keep = shared.keep;
-  quality = shared.jpeg_quality;
-  bool watermark = shared.watermark;
   bool full_on = shared.full.on, full_paused = shared.full.paused;
   double full_skipped = shared.full.skipped;
   char full_base[sizeof(shared.full.base)];
@@ -290,17 +335,17 @@ static void worker_step(void) {
   // The full recording was stopped, or another one started: its file is finished.
   if (full_stream && (!full_on || strcmp(full_base, full_name))) full_finish();
 
+  // The next frame is not compressed yet: the worker helps rather than waits.
+  if (waiting && encode_step()) return;
   if (frame.pixels) {
-    if (watermark) watermark_apply(frame.pixels, frame.width, frame.height);
     // A resize or a quality change: one clip cannot mix picture sizes.
     if (frame.width != ring_width || frame.height != ring_height) {
       ring_clear();
       ring_width = frame.width;
       ring_height = frame.height;
     }
-    size_t length = 0;
-    uint8_t* jpeg = clip_encode_jpeg(frame.pixels, frame.width, frame.height, quality, &length);
- jpeg=clip_privacy_jpeg(jpeg,&length,&frame.privacy);
+    size_t length = frame.length;
+    uint8_t* jpeg = frame.jpeg;
     if (jpeg) {
       if (full_on && !full_paused) full_write(full_base, jpeg, length, frame.width, frame.height, frame.time - full_skipped, frame.time);
       else full_audio_restart = true;
@@ -398,6 +443,34 @@ static void worker_step(void) {
   if (!frame.pixels && !write) nap();
 }
 
+static bool encoders_quit;
+#ifdef _WIN32
+static DWORD WINAPI encoder_main(void* unused) {
+#else
+static void* encoder_main(void* unused) {
+#endif
+  (void)unused;
+  for (;;) {
+    lock();
+    bool quit = encoders_quit;
+    unlock();
+    if (quit) break;
+    if (!encode_step()) nap();
+  }
+  return 0;
+}
+static int encoder_count, raw_limit = 3;
+static int processor_count(void) {
+#ifdef _WIN32
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  return (int)info.dwNumberOfProcessors;
+#else
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return n > 0 ? (int)n : 1;
+#endif
+}
+
 #ifdef _WIN32
 static DWORD WINAPI worker_main(void* unused) {
 #else
@@ -443,6 +516,25 @@ static int capture_quality, capture_rate = 20;
 // Whether the account is a VIP member: more than 60 frames a second and Full
 // quality are theirs alone. The last answer holds through a social outage.
 static bool vip_member;
+// The VIP level (VIP_LEVELS.md): 0 none, 1 VIP ... 7 SVIP 3. It sets the fastest recording and Save That's reach.
+static int vip_level;
+static const int vip_rate_caps[8] = {60, 60, 120, 240, 240, 0, 0, 0}; // 0: no cap from SVIP 1
+static int vip_rate_cap(void) { return vip_rate_caps[vip_level < 0 || vip_level > 7 ? 0 : vip_level]; }
+// Save That's reach. Past MAX_CLIP_SECONDS (kill clips) it only holds while the ring fits RING_LIMIT: at a high
+// quality and frame rate the oldest seconds of a long one go first.
+static const int save_that_reach[8] = {30, 30, 30, 60, 120, 120, 180, 320};
+static int save_that_max(void) { return save_that_reach[vip_level < 0 || vip_level > 7 ? 0 : vip_level]; }
+// The first level above the own one that raises a limit of these tables (0 in vip_rate_caps: no cap), for the
+// diamond on its control and its tooltip. 0 when the own level has the most already.
+static int vip_next_level(const int table[8]) {
+  int own = vip_level < 0 || vip_level > 7 ? 0 : vip_level, now = table[own];
+  if (!now) return 0;
+  for (int l = own + 1; l < 8; l++) if (!table[l] || table[l] > now) return l;
+  return 0;
+}
+// The diamond for a tiered perk: the next level's, or the own one's at the top.
+static int vip_tier_icon(int next) { return next ? next : vip_level > 0 ? vip_level : 1; }
+static int save_that_clip_max(void) { return save_that_max() > MAX_CLIP_SECONDS ? save_that_max() : MAX_CLIP_SECONDS; }
 static bool keeps_out_laser, keeps_out_crosshair;
 bool killcam_keeps_out_laser(void) { return keeps_out_laser; }
 bool killcam_keeps_out_crosshair(void) { return keeps_out_crosshair; }
@@ -553,7 +645,7 @@ static void barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkIm
 
 // Frame-sized buffers go round between the game thread and the worker instead
 // of being allocated and freed for every frame (8 MB each at 1080p).
-#define SPARE_BUFFERS 4
+#define SPARE_BUFFERS 8
 static struct { uint8_t* data; size_t bytes; } spare[SPARE_BUFFERS];
 static uint8_t* frame_buffer(size_t bytes) {
   uint8_t* found = NULL;
@@ -582,11 +674,12 @@ static void frame_buffer_return(uint8_t* data, size_t bytes) {
 static GLFWwindow* recording_window;
 static bool capture_os_cursor;
 static void queue_frame(const void* pixels, int width, int height, double time,const clip_privacy* privacy) {
+  size_t bytes = (size_t)width * height * 4;
   lock();
-  bool room = shared.raw_count < RAW_QUEUE;
+  // At 4K a frame is 33 MB: fewer of them wait at once.
+  bool room = shared.raw_count < raw_limit && (!shared.raw_count || (shared.raw_count + 1) * bytes <= RAW_QUEUE_BYTES);
   unlock();
   if (!room) return;
-  size_t bytes = (size_t)width * height * 4;
   uint8_t* copy = frame_buffer(bytes);
   if (!copy) return;
   memcpy(copy, pixels, bytes);
@@ -594,8 +687,8 @@ static void queue_frame(const void* pixels, int width, int height, double time,c
   if(capture_os_cursor)windows_cursor_stamp(copy,width,height,recording_window,keeps_out_crosshair&&igGetMouseCursor()!=ImGuiMouseCursor_NotAllowed);
 #endif
   lock();
-  if (shared.raw_count < RAW_QUEUE) {
-    shared.raw[shared.raw_count++] = (raw_frame){.privacy=*privacy,.pixels=copy,.width=width,.height=height,.time=time};
+  if (shared.raw_count < raw_limit) {
+    shared.raw[shared.raw_count++] = (raw_frame){.privacy=*privacy,.pixels=copy,.width=width,.height=height,.time=time,.state=RAW_WAITING};
     copy = NULL;
   }
   unlock();
@@ -620,7 +713,7 @@ static void capture_frame(tcontext* ctx, VkCommandBuffer cmd, VkImage window_ima
   // The compressor is behind: a frame copied now would only be thrown away
   // when it comes back, so the copy is not made at all.
   lock();
-  bool backlog = shared.raw_count >= RAW_QUEUE;
+  bool backlog = shared.raw_count >= raw_limit;
   unlock();
   if (backlog) return;
 
@@ -660,7 +753,7 @@ static void capture_frame(tcontext* ctx, VkCommandBuffer cmd, VkImage window_ima
 
 // ---- clips on disk (game thread) ---------------------------------------------
 static void remove_session_leftovers(void) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
   WIN32_FIND_DATAA found;
   HANDLE search = FindFirstFileA(SESSION_FOLDER "\\*.avi", &found);
   if (search == INVALID_HANDLE_VALUE) return;
@@ -726,6 +819,7 @@ static bool save_clip(kill_clip* clip) {
     clip_player_moved(clip->path, target);
     if(!strcmp(session_just_watched,clip->path)){snprintf(session_just_watched,sizeof(session_just_watched),"%s",target);remember_watched(target);}
     snprintf(clip->path, sizeof(clip->path), "%s", target);
+    killcam_clip_owner_set(target);
     clip->saved = true;
     return true;
   }
@@ -794,10 +888,93 @@ static void build_days(void) {
   days = built;
   day_count = count;
 }
+// My Clips per account (2026-12-06): clip_owners.txt keeps "<account id> <file name>" a line; a name ending in '*'
+// covers every file starting with it (a full recording's parts). Clips without a line (older ones, or saved while
+// signed out) go to the first signed-in account that opens My Clips; signed out, only those are shown.
+#define CLIP_OWNERS_FILE "app/res/user/clip_owners.txt"
+typedef struct clip_owner { unsigned id; char name[96]; } clip_owner;
+static clip_owner* owners;
+static int owner_count, owner_room;
+static bool owners_read;
+// The account My Clips was last listed for (-1 never), to list again after a switch.
+static long long listed_owner = -1;
+static void owners_load(void) {
+  if (owners_read) return;
+  owners_read = true;
+  FILE* f = fopen(CLIP_OWNERS_FILE, "r");
+  if (!f) return;
+  char line[160];
+  while (fgets(line, sizeof(line), f)) {
+    unsigned id = 0;
+    char name[96] = {0};
+    if (sscanf(line, "%u %95[^\r\n]", &id, name) != 2 || !id) continue;
+    if (owner_count == owner_room) {
+      int room = owner_room ? owner_room * 2 : 64;
+      clip_owner* grown = realloc(owners, (size_t)room * sizeof(*owners));
+      if (!grown) break;
+      owners = grown;
+      owner_room = room;
+    }
+    owners[owner_count].id = id;
+    snprintf(owners[owner_count].name, sizeof(owners[0].name), "%s", name);
+    owner_count++;
+  }
+  fclose(f);
+}
+static void owners_store(void) {
+  FILE* f = fopen(CLIP_OWNERS_FILE, "w");
+  if (!f) return;
+  for (int i = 0; i < owner_count; i++) fprintf(f, "%u %s\n", owners[i].id, owners[i].name);
+  fclose(f);
+}
+static const char* clip_file_name(const char* path) {
+  const char* slash = strrchr(path, '/');
+  const char* back = strrchr(path, '\\');
+  if (back && (!slash || back > slash)) slash = back;
+  return slash ? slash + 1 : path;
+}
+// 0: nobody's yet. An exact line wins over a '*' one.
+static unsigned owner_of(const char* name) {
+  owners_load();
+  unsigned prefix = 0;
+  for (int i = 0; i < owner_count; i++) {
+    size_t n = strlen(owners[i].name);
+    if (n && owners[i].name[n - 1] == '*') { if (!prefix && !strncmp(name, owners[i].name, n - 1)) prefix = owners[i].id; }
+    else if (!strcmp(name, owners[i].name)) return owners[i].id;
+  }
+  return prefix;
+}
+// id 0 drops the line. Not stored here: the caller stores once it is done.
+static void owner_put(const char* name, unsigned id) {
+  owners_load();
+  for (int i = 0; i < owner_count; i++)
+    if (!strcmp(owners[i].name, name)) {
+      if (id) owners[i].id = id;
+      else owners[i] = owners[--owner_count];
+      return;
+    }
+  if (!id || strlen(name) >= sizeof(owners[0].name)) return;
+  if (owner_count == owner_room) {
+    int room = owner_room ? owner_room * 2 : 64;
+    clip_owner* grown = realloc(owners, (size_t)room * sizeof(*owners));
+    if (!grown) return;
+    owners = grown;
+    owner_room = room;
+  }
+  owners[owner_count].id = id;
+  snprintf(owners[owner_count].name, sizeof(owners[0].name), "%s", name);
+  owner_count++;
+}
+void killcam_clip_owner_set(const char* path) {
+  unsigned id = ui_social_session_id();
+  if (!id) return;
+  owner_put(clip_file_name(path), id);
+  owners_store();
+}
 static void scan_saved(void) {
   for (int i = 0; i < saved_count; i++) free(saved[i].thumb);
   saved_count = 0;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
   WIN32_FIND_DATAA found;
   HANDLE search = FindFirstFileA(CLIP_FOLDER "\\*.avi", &found);
   if (search != INVALID_HANDLE_VALUE) {
@@ -824,11 +1001,20 @@ static void scan_saved(void) {
       const char* dash = strchr(clip->name, '-');
       if (strstr(clip->name,"-edit") || !dash || sscanf(dash, "-%4d%2d%2d-%2d%2d%2d", &year, &month, &day, &hour, &minute, &second) != 6 ||
           month < 1 || month > 12 || day < 1 || day > 31) {
+        year = 1970, month = 1, day = 1, hour = minute = second = 0;
+#ifdef __ANDROID__
+        time_t seconds = (time_t)((int64_t)(clip->modified / 10000000ull) - 11644473600ll);
+        struct tm written;
+        if (clip->modified && localtime_r(&seconds, &written)) {
+          year = written.tm_year + 1900; month = written.tm_mon + 1; day = written.tm_mday;
+          hour = written.tm_hour; minute = written.tm_min; second = written.tm_sec;
+        }
+#else
         FILETIME local;
         SYSTEMTIME written;
-        year = 1970, month = 1, day = 1, hour = minute = second = 0;
         if (FileTimeToLocalFileTime(&found.ftLastWriteTime, &local) && FileTimeToSystemTime(&local, &written))
           year = written.wYear, month = written.wMonth, day = written.wDay, hour = written.wHour, minute = written.wMinute, second = written.wSecond;
+#endif
       }
       clip->day = year * 10000 + month * 100 + day;
       clip->stamp = (long long)clip->day * 1000000 + hour * 10000 + minute * 100 + second;
@@ -836,6 +1022,18 @@ static void scan_saved(void) {
     FindClose(search);
   }
 #endif
+  // Only the signed-in account's clips; ones of nobody's become its own here.
+  unsigned account = ui_social_session_id();
+  bool claimed = false;
+  int kept = 0;
+  for (int i = 0; i < saved_count; i++) {
+    unsigned owner = owner_of(saved[i].name);
+    if (!owner && account) { owner_put(saved[i].name, account); owner = account; claimed = true; }
+    if (owner == account) saved[kept++] = saved[i];
+  }
+  saved_count = kept;
+  if (claimed) owners_store();
+  listed_owner = account;
   if (saved_count) qsort(saved, (size_t)saved_count, sizeof(saved[0]), newest_first);
   build_days();
 }
@@ -849,7 +1047,7 @@ static void library_read_contexts(int budget){
 static void remove_saved(int first,int count){
  for(int i=first+count-1;i>=first;i--){char path[300];snprintf(path,sizeof(path),CLIP_FOLDER "/%s",saved[i].name);clip_player_moved(path,NULL);
  if(remove(path)!=0){ui_social_notify(LocalizeText("TEXT_CLIP_DELETE_FAILED"),true);continue;}
- set_favorite(saved[i].name,false);free(saved[i].thumb);memmove(&saved[i],&saved[i+1],(size_t)(saved_count-i-1)*sizeof(saved[0]));saved_count--;
+ set_favorite(saved[i].name,false);owner_put(saved[i].name,0);owners_store();free(saved[i].thumb);memmove(&saved[i],&saved[i+1],(size_t)(saved_count-i-1)*sizeof(saved[0]));saved_count--;
  }
 }
 // Favorites: the clips the player starred, by file name, one a line. They stay in their day's folder too.
@@ -916,7 +1114,7 @@ static bool any_saved(void) {
   if (igGetTime() - checked < 2) return any;
   checked = igGetTime();
   any = false;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
   WIN32_FIND_DATAA found;
   HANDLE search = FindFirstFileA(CLIP_FOLDER "\\*.avi", &found);
   if (search != INVALID_HANDLE_VALUE) { any = true; FindClose(search); }
@@ -1086,9 +1284,9 @@ static void note_kill(const user_settings* usrs, int score, int kills, double wh
   unlock();
 }
 
-// How long Save That reaches back: the setting, up to 30 seconds, 60 for VIP members.
+// How long Save That reaches back: the setting, up to the VIP level's reach (save_that_max).
 static int save_that_length(const user_settings* usrs) {
-  int limit = vip_member ? 60 : 30, seconds = usrs->save_that_seconds;
+  int limit = save_that_max(), seconds = usrs->save_that_seconds;
   return seconds < 5 ? 5 : seconds > limit ? limit : seconds;
 }
 // Save That: the last seconds of gameplay become a clip now (kills: 0 marks it as one).
@@ -1099,7 +1297,7 @@ static void save_that(const user_settings* usrs) {
     // A kill clip is still open: it grows to hold this stretch as well.
     if (now - save_that_length(usrs) < shared.pending.from) shared.pending.from = now - save_that_length(usrs);
     if (now > shared.pending.to) shared.pending.to = now;
-    if (shared.pending.to - shared.pending.from > MAX_CLIP_SECONDS) shared.pending.from = shared.pending.to - MAX_CLIP_SECONDS;
+    if (shared.pending.to - shared.pending.from > save_that_clip_max()) shared.pending.from = shared.pending.to - save_that_clip_max();
   } else {
     shared.pending.active = true;
     shared.pending.context=shared.context;
@@ -1213,6 +1411,8 @@ static void full_start(void) {
   shared.full.parts = 0;
   snprintf(shared.full.base, sizeof(shared.full.base), CLIP_FOLDER "/recording-%s", stamp);
   unlock();
+  // Its parts are written by the worker: one line covers them all.
+  { char parts[64]; snprintf(parts, sizeof(parts), "recording-%s*", stamp); killcam_clip_owner_set(parts); }
 }
 static void full_stop(const char* notice) {
   if (!full.on) return;
@@ -1387,38 +1587,67 @@ static void draw_full(tenv* env, bool connected, bool hidden) {
   ImDrawList_AddText_Vec2(draw, (ImVec2){min.x + 14, y}, 0x90ffffff, close_hint, NULL);
 }
 
+// Bordered settings card, same look as the Performance window's cards.
+static const ImVec4 settings_heading_tint = {.42f, .84f, .8f, 1};
+static void settings_card_begin(const char* id, const char* heading) {
+  igPushStyleColor_Vec4(ImGuiCol_ChildBg, igGetStyle()->Colors[ImGuiCol_ChildBg]);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, ui_social_window_padding((ImVec2){16, 14}));
+  ui_social_begin_child(id, (ImVec2){0, 0}, ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
+  igTextColored(settings_heading_tint, "%s", heading);
+  igSpacing();
+}
+static void settings_card_end(void) { igEndChild();igPopStyleVar(1);igPopStyleColor(1); }
+
 static void draw_settings(tenv* env) {
   if (!settings_open) return;
   user_settings* usrs = &env->usr->usrs;
   ImGuiViewport* viewport = igGetMainViewport();
-  igSetNextWindowPos((ImVec2){viewport->Pos.x + viewport->Size.x * .5f, viewport->Pos.y + viewport->Size.y * .5f}, ImGuiCond_Appearing, (ImVec2){.5f, .5f});
-  igSetNextWindowSize((ImVec2){fminf(1040, viewport->Size.x - 32), 0}, ImGuiCond_Appearing);
-  igSetNextWindowSizeConstraints((ImVec2){fminf(540, viewport->Size.x - 32), 0}, (ImVec2){viewport->Size.x - 16, viewport->Size.y - 32}, NULL, NULL);
+  ImGuiStyle theme_style = ui_social_theme_begin();
+  // Fixed width, height follows the cards (they only know their height after a frame), kept centred.
+  float window_width = fminf(1040, viewport->Size.x - 32);
+  igSetNextWindowPos((ImVec2){viewport->Pos.x + viewport->Size.x * .5f, viewport->Pos.y + viewport->Size.y * .5f}, ImGuiCond_Always, (ImVec2){.5f, .5f});
+  igSetNextWindowSizeConstraints((ImVec2){window_width, 0}, (ImVec2){window_width, viewport->Size.y - 32}, NULL, NULL);
   // Roomy like the Main menu background window: space between the edges and
   // what is inside, and between one row and the next.
-  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, (ImVec2){20, 16});
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding, ui_social_window_padding((ImVec2){20, 18}));
   igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing, (ImVec2){10, 10});
   igPushStyleVar_Vec2(ImGuiStyleVar_CellPadding, (ImVec2){5, 5});
   if (settings_focus) {
     igSetNextWindowFocus();
     settings_focus = false;
   }
-  if (igBegin(LocalizeLabel("TEXT_KILLCAM_TITLE"), &settings_open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+  if (igBegin("###killcam_settings", &settings_open, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize)) {
+    ui_social_theme_background();
     bool changed = false;
+    ImFont* bold = env->usr->imgui_data.regular_font_bold[usrs->ui_font_size];
+    ImVec2 room, size;
+    // Title and what it does, centred like the other themed windows.
+    if (bold) igPushFont(bold, igGetFontSize() * 1.5f);
+    const char* title = LocalizeText("TEXT_KILLCAM_TITLE");
+    igGetContentRegionAvail(&room);igCalcTextSize(&size, title, NULL, false, -1);
+    igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - size.x) * .5f));igTextUnformatted(title, NULL);
+    if (bold) igPopFont();
     igPushTextWrapPos(0);
     igTextDisabled("%s", LocalizeText("TEXT_KILLCAM_ABOUT"));
     igPopTextWrapPos();
     bool supported = gpu_supported(env->ctx);
     if (!supported) igTextColored((ImVec4){1, .3f, .3f, 1}, "%s", LocalizeText("TEXT_KILLCAM_UNSUPPORTED"));
     igBeginDisabled(!supported);
-    changed |= igCheckbox(LocalizeLabel("TEXT_KILLCAM_ENABLE"), &usrs->kill_cam);
+    {
+      const char* enable = LocalizeLabel("TEXT_KILLCAM_ENABLE");
+      igGetContentRegionAvail(&room);igCalcTextSize(&size, enable, NULL, true, -1);
+      float width = igGetFrameHeight() + igGetStyle()->ItemInnerSpacing.x + size.x;
+      igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - width) * .5f));
+      changed |= igCheckbox(enable, &usrs->kill_cam);
+    }
     if (usrs->kill_cam) usrs->kill_cam_ever_enabled = true;
+    igSpacing();
     // With recording off, everything it would use is greyed out, labels included.
     igBeginDisabled(!usrs->kill_cam);
-    ImVec2 settings_room; igGetContentRegionAvail(&settings_room);
-    bool settings_columns = igBeginTable("##recording_groups", settings_room.x >= 850 ? 2 : 1, ImGuiTableFlags_SizingStretchSame, (ImVec2){0,0}, 0);
+    igGetContentRegionAvail(&room);
+    bool settings_columns = igBeginTable("##recording_groups", room.x >= 850 ? 2 : 1, ImGuiTableFlags_SizingStretchSame, (ImVec2){0,0}, 0);
     if (settings_columns) { igTableNextRow(0,0); igTableSetColumnIndex(0); }
-    igSeparatorText(LocalizeText("TEXT_KILLCAM_RECORDING"));
+    settings_card_begin("##recording_card", LocalizeText("TEXT_KILLCAM_RECORDING"));
     const char* names[KILL_CAM_QUALITIES] = {LocalizeText("TEXT_KILLCAM_QUALITY_VERY_LOW"), LocalizeText("TEXT_KILLCAM_QUALITY_LOW"),
                                              LocalizeText("TEXT_KILLCAM_QUALITY_MEDIUM"), LocalizeText("TEXT_KILLCAM_QUALITY_HIGH"),
                                              LocalizeText("TEXT_KILLCAM_QUALITY_FULL")};
@@ -1451,7 +1680,7 @@ static void draw_settings(tenv* env) {
             ImVec2 room;
             igGetContentRegionAvail(&room);
             float gem = igGetFontSize();
-            ui_social_vip_icon(at.x + room.x - gem - 2, at.y + (igGetTextLineHeight() - gem) * .5f, gem);
+            ui_social_vip_icon(at.x + room.x - gem - 2, at.y + (igGetTextLineHeight() - gem) * .5f, gem, 1);
             if (locked && igIsMouseHoveringRect(at, (ImVec2){at.x + room.x, at.y + igGetTextLineHeight()}, true)) igSetTooltip("%s", LocalizeText("TEXT_VIP_REQUIRED_QUALITY"));
           }
         }
@@ -1461,7 +1690,7 @@ static void draw_settings(tenv* env) {
       // Up to the screen's rate, and to 60 without VIP. A higher saved rate is
       // kept, shown and recorded at the limit, for when VIP returns.
       int fastest = refresh_rate();
-      if (!vip_member && fastest > FREE_RATE) fastest = FREE_RATE;
+      if (vip_rate_cap() && fastest > vip_rate_cap()) fastest = vip_rate_cap();
       int rate_shown = usrs->kill_cam_fps > fastest ? fastest : usrs->kill_cam_fps;
       ROW("TEXT_KILLCAM_FPS");
       push_cost(rate_cost(rate_shown));
@@ -1471,14 +1700,21 @@ static void draw_settings(tenv* env) {
       }
       igPopStyleColor(7);
       {
-        // The VIP diamond sits on the slider itself, at its fast end.
+        // The diamond sits on the slider itself, at its fast end: the level that raises the cap next.
         ImVec2 low, high;
         igGetItemRectMin(&low);
         igGetItemRectMax(&high);
         float gem = igGetFontSize() * .85f;
-        ui_social_vip_icon(high.x - gem - 6, low.y + (high.y - low.y - gem) * .5f, gem);
+        int next = vip_next_level(vip_rate_caps);
+        ui_social_vip_icon(high.x - gem - 6, low.y + (high.y - low.y - gem) * .5f, gem, vip_tier_icon(next));
+        if (igIsItemHovered(0)) {
+          char tip[512], more[128] = "";
+          if (next && vip_rate_caps[next]) snprintf(more, sizeof(more), LocalizeText("TEXT_VIP_NEXT_FPS"), vip_rate_caps[next], ui_social_vip_level_name(next));
+          else if (next) snprintf(more, sizeof(more), LocalizeText("TEXT_VIP_NEXT_FPS_ANY"), ui_social_vip_level_name(next));
+          snprintf(tip, sizeof(tip), "%s%s%s", LocalizeText(vip_member ? "TEXT_KILLCAM_FPS_HINT" : "TEXT_VIP_REQUIRED_FPS"), more[0] ? "\n" : "", more);
+          igSetTooltip("%s", tip);
+        }
       }
-      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText(vip_member ? "TEXT_KILLCAM_FPS_HINT" : "TEXT_VIP_REQUIRED_FPS"));
       {
         // Record Audio: whose sound goes into the clips.
         static const char* const targets[AUDIO_TARGETS] = {"TEXT_KILLCAM_AUDIO_OFF", "TEXT_KILLCAM_AUDIO_GAME", "TEXT_KILLCAM_AUDIO_SYSTEM", "TEXT_KILLCAM_AUDIO_EVERYTHING"};
@@ -1539,8 +1775,10 @@ static void draw_settings(tenv* env) {
       igEndTable();
       if(!vip_member)igTextDisabled("\xF0\x9F\x92\x8E %s",LocalizeText("TEXT_RECORDING_IDENTITY_VIP"));
     }
+    settings_card_end();
     if (settings_columns) igTableNextColumn();
-    igSeparatorText(LocalizeText("TEXT_KILLCAM_CLIPS"));
+    else igSpacing();
+    settings_card_begin("##clips_card", LocalizeText("TEXT_KILLCAM_CLIPS"));
     if (igBeginTable("##recording_clips", 2, ImGuiTableFlags_None, (ImVec2){0,0}, 0)) {
       igTableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 1, 0);
       igTableSetupColumn("control", ImGuiTableColumnFlags_WidthStretch, 1.2f, 0);
@@ -1575,7 +1813,7 @@ static void draw_settings(tenv* env) {
         }
         igTableSetColumnIndex(1);
         igSetNextItemWidth(-1);
-        int longest = vip_member ? 60 : 30, shown = save_that_length(usrs);
+        int longest = save_that_max(), shown = save_that_length(usrs);
         // Save That is for verified accounts: greyed out for the others.
         igBeginDisabled(!save_that_limit());
         if (igSliderInt("##save_that", &shown, 5, longest, LocalizeText("TEXT_KILLCAM_SECONDS"), ImGuiSliderFlags_AlwaysClamp)) {
@@ -1588,10 +1826,16 @@ static void draw_settings(tenv* env) {
         igGetItemRectMin(&low);
         igGetItemRectMax(&high);
         float gem = igGetFontSize() * .85f;
-        ui_social_vip_icon(high.x - gem - 6, low.y + (high.y - low.y - gem) * .5f, gem);
+        // The level that reaches further back next (unverified accounts first need verifying, VIP is the next step).
+        int next = vip_next_level(save_that_reach);
+        ui_social_vip_icon(high.x - gem - 6, low.y + (high.y - low.y - gem) * .5f, gem, vip_tier_icon(next));
         if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
           char key[32];tkeyboard_binding_name(usrs->save_that_hotkey.key,key,sizeof(key));
-          igSetTooltip(LocalizeText("TEXT_KILLCAM_SAVE_THAT_HINT"), key);
+          char tip[768], more[128] = "";
+          snprintf(tip, sizeof(tip), LocalizeText("TEXT_KILLCAM_SAVE_THAT_HINT"), key);
+          if (next) snprintf(more, sizeof(more), LocalizeText("TEXT_VIP_NEXT_SAVE_THAT"), save_that_reach[next], ui_social_vip_level_name(next));
+          if (more[0]) {size_t used = strlen(tip); snprintf(tip + used, sizeof(tip) - used, "\n%s", more);}
+          igSetTooltip("%s", tip);
         }
       }
       {
@@ -1617,42 +1861,50 @@ static void draw_settings(tenv* env) {
           igAlignTextToFramePadding();
           igTextColored(best[i] ? (ImVec4){.45f, 1, .55f, 1} : (ImVec4){1, .72f, .30f, 1}, "%s", values[i]);
           float gem = igGetFontSize() * .85f;
-          ui_social_vip_icon(at.x + room.x - gem - 6, at.y + (igGetFrameHeight() - gem) * .5f, gem);
+          ui_social_vip_icon(at.x + room.x - gem - 6, at.y + (igGetFrameHeight() - gem) * .5f, gem, 1);
           if (igIsMouseHoveringRect(at, (ImVec2){at.x + room.x, at.y + igGetFrameHeight()}, true)) {
             if (i == 2) igSetTooltip(LocalizeText(hints[i]), key);
             else igSetTooltip("%s", LocalizeText(hints[i]));
           }
         }
       }
+      ROW("TEXT_KILLCAM_SAVE_ALL");
+      changed |= igCheckbox("##save_all", &usrs->kill_cam_save_all);
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_KILLCAM_SAVE_ALL_HINT"));
+      igBeginDisabled(usrs->kill_cam_save_all);
+      ROW("TEXT_KILLCAM_SHOW_POPUP");
+      changed |= igCheckbox("##show_popup", &usrs->kill_cam_popup);
+      if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText("TEXT_KILLCAM_SHOW_POPUP_HINT"));
+      igEndDisabled();
 #undef ROW
       igEndTable();
     }
-    igSeparatorText(LocalizeText("TEXT_KILLCAM_CLIPS"));
-    changed |= igCheckbox(LocalizeLabel("TEXT_KILLCAM_SAVE_ALL"), &usrs->kill_cam_save_all);
-    if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_KILLCAM_SAVE_ALL_HINT"));
-    igBeginDisabled(usrs->kill_cam_save_all);
-    changed |= igCheckbox(LocalizeLabel("TEXT_KILLCAM_SHOW_POPUP"), &usrs->kill_cam_popup);
-    if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText("TEXT_KILLCAM_SHOW_POPUP_HINT"));
-    igEndDisabled();
+    settings_card_end();
     igEndDisabled();
     igEndDisabled();
     if (settings_columns) igEndTable();
-    // The clips folder and Close, each half the width.
-    igSeparator();
-    ImVec2 room;
-    igGetContentRegionAvail(&room);
-    float half = (room.x - igGetStyle()->ItemSpacing.x) * .5f;
+    // Clips folder and Close, centred.
+    igSpacing();
 #ifdef __ANDROID__
-    half = room.x; // no file explorer on a phone: Close alone
+    int buttons = 1; // no file explorer on a phone: Close alone
 #else
-    if (icon_button("##open_clip_folder", ICON_FOLDER, 0xff4cc8ff, LocalizeText("TEXT_KILLCAM_OPEN_FOLDER"), half)) open_clip_folder();
-    igSameLine(0, -1);
+    int buttons = 2;
 #endif
-    if (igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"), (ImVec2){half, 0})) settings_open = false;
+    float gap = igGetStyle()->ItemSpacing.x;
+    igGetContentRegionAvail(&room);
+    float button = fminf(200, (room.x - gap * (buttons - 1)) / buttons), row = button * buttons + gap * (buttons - 1);
+    igSetCursorPosX(igGetCursorPosX() + fmaxf(0, (room.x - row) * .5f));
+#ifndef __ANDROID__
+    if (icon_button("##open_clip_folder", ICON_FOLDER, 0xff4cc8ff, LocalizeText("TEXT_KILLCAM_OPEN_FOLDER"), button)) open_clip_folder();
+    igSameLine(0, gap);
+#endif
+    if (igButton(LocalizeLabel("TEXT_CLOSE_7D9EB7AC"), (ImVec2){button, 0})) settings_open = false;
+    if (igIsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && igIsKeyPressed_Bool(ImGuiKey_Escape, false)) settings_open = false;
     if (changed) save_user_settings(usrs);
   }
   igEnd();
   igPopStyleVar(3);
+  ui_social_theme_end(theme_style);
 }
 
 // Closing Clips this Session: what was not saved is deleted, and the list starts over.
@@ -1733,7 +1985,8 @@ static void draw_clips(tenv* env) {
         igSetCursorPosY(igGetCursorPosY() + (row - igGetFrameHeight()) * .5f);
         igBeginDisabled(clip->saved);
         push_green();
-        if (igButton(clip->saved ? LocalizeLabel("TEXT_KILLCAM_SAVED") : LocalizeLabel("TEXT_SAVE_1509F561"), (ImVec2){86, 0})) save_clip(clip);
+        if (igButton(clip->saved ? LocalizeLabel("TEXT_KILLCAM_SAVED") : LocalizeLabel("TEXT_SAVE_1509F561"), (ImVec2){86, 0}) && !save_clip(clip))
+          ui_social_notify(LocalizeText("TEXT_CLIP_LOCAL_SAVE_FAILED"), true);
         igPopStyleColor(3);
         igEndDisabled();
         igSameLine(100, -1);
@@ -1924,6 +2177,13 @@ static bool rename_saved(const saved_clip* clip, const char* title) {
       set_favorite(clip->name, false);
       set_favorite(renamed, true);
     }
+    // The renamed file stays its account's.
+    char renamed[96];
+    snprintf(renamed, sizeof(renamed), "%s.avi", clean);
+    unsigned owner = owner_of(clip->name);
+    owner_put(clip->name, 0);
+    owner_put(renamed, owner);
+    owners_store();
   }
   return moved;
 }
@@ -2059,13 +2319,14 @@ void killcam_update(tenv* env) {
   keeps_out_crosshair = recording && !usrs->kill_cam_record_crosshair;
   int vip_state = ui_social_vip_state();
   if (vip_state >= 0) vip_member = vip_state == 1;
+  if (vip_state >= 0) vip_level = vip_member ? ui_social_vip_level() : 0;
   capture_quality = usrs->kill_cam_quality >= 0 && usrs->kill_cam_quality < KILL_CAM_QUALITIES ? usrs->kill_cam_quality : KILL_CAM_MEDIUM;
   capture_rate = usrs->kill_cam_fps < 10 ? 10 : usrs->kill_cam_fps > refresh_rate() ? refresh_rate() : usrs->kill_cam_fps;
   // Without VIP: no Full quality, no more than 60 frames a second.
   if (!vip_member) {
     if (capture_quality >= KILL_CAM_FULL) capture_quality = KILL_CAM_HIGH;
-    if (capture_rate > FREE_RATE) capture_rate = FREE_RATE;
   }
+  if (vip_rate_cap() && capture_rate > vip_rate_cap()) capture_rate = vip_rate_cap();
 
   // The last answer the social service gave holds through an outage, and a
   // switch to another account replaces it.
@@ -2204,6 +2465,8 @@ void killcam_update(tenv* env) {
 }
 
 void killcam_init(tenv* env) {
+  make_folder("app/res/user");
+  rename("clips", CLIP_FOLDER);
   make_folder(CLIP_FOLDER);
   make_folder(SESSION_FOLDER);
   // Clips of the last run that were never saved.
@@ -2221,6 +2484,20 @@ void killcam_init(tenv* env) {
 #else
   worker_started = pthread_create(&worker_handle, NULL, worker_main, NULL) == 0;
 #endif
+  // Helpers for the worker, so Full quality keeps up; the frames in flight follow how many compress at once.
+  int wanted = worker_started ? processor_count() - 2 : 0;
+  if (wanted > ENCODERS_MAX) wanted = ENCODERS_MAX;
+  encoders_quit = false;
+  for (encoder_count = 0; encoder_count < wanted; encoder_count++) {
+#ifdef _WIN32
+    encoder_handles[encoder_count] = CreateThread(NULL, 0, encoder_main, NULL, 0, NULL);
+    if (!encoder_handles[encoder_count]) break;
+    SetThreadPriority(encoder_handles[encoder_count], THREAD_PRIORITY_BELOW_NORMAL);
+#else
+    if (pthread_create(&encoder_handles[encoder_count], NULL, encoder_main, NULL)) break;
+#endif
+  }
+  raw_limit = encoder_count + 3 < RAW_QUEUE ? encoder_count + 3 : RAW_QUEUE;
   if (worker_started) {
     env->ctx->after_render_user = NULL;
     env->ctx->after_render = capture_frame;
@@ -2245,7 +2522,19 @@ void killcam_destroy(tenv* env) {
 #endif
     worker_started = false;
   }
-  for (int i = 0; i < shared.raw_count; i++) free(shared.raw[i].pixels);
+  lock();
+  encoders_quit = true;
+  unlock();
+  for (int i = 0; i < encoder_count; i++) {
+#ifdef _WIN32
+    WaitForSingleObject(encoder_handles[i], 5000);
+    CloseHandle(encoder_handles[i]);
+#else
+    pthread_join(encoder_handles[i], NULL);
+#endif
+  }
+  encoder_count = 0;
+  for (int i = 0; i < shared.raw_count; i++) { free(shared.raw[i].pixels); free(shared.raw[i].jpeg); }
   shared.raw_count = 0;
   for (int i = 0; i < SPARE_BUFFERS; i++) { free(spare[i].data); spare[i].data = NULL; }
   // Unsaved clips do not outlive the game.

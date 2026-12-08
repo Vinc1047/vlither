@@ -326,15 +326,16 @@ void _tcontext_create_swapchain(tcontext* context, bool vsync) {
 
 // load: the pass that goes on drawing over a window image already drawn to
 // in this frame, instead of clearing it.
-void _tcontext_create_renderpass(tcontext* context, bool load,
-                                 VkRenderPass* renderpass) {
+static void create_target_pass(tcontext* context, bool load, bool scene,
+                               VkRenderPass* renderpass) {
+  bool depth = scene || context->window_depth;
   vkCreateRenderPass(
       context->device,
       &(VkRenderPassCreateInfo){
           .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
           .pNext = NULL,
           .flags = 0,
-          .attachmentCount = context->window_depth ? 2 : 1,
+          .attachmentCount = depth ? 2 : 1,
           .pAttachments =
               (VkAttachmentDescription[]){{
                   .flags = 0,
@@ -347,7 +348,8 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
                   .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
                   .initialLayout = load ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                                         : VK_IMAGE_LAYOUT_UNDEFINED,
-                  .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR},
+                  .finalLayout = scene ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR},
                   // Matches the scene pass's depth (renderer.c). Nothing drawn after a continue uses it.
                   {.format = VK_FORMAT_D16_UNORM,
                    .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -371,14 +373,14 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
                           .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
                   .pResolveAttachments = NULL,
                   .pDepthStencilAttachment =
-                      context->window_depth
+                      depth
                           ? &(VkAttachmentReference){
                                 .attachment = 1,
                                 .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}
                           : NULL,
                   .preserveAttachmentCount = 0,
                   .pPreserveAttachments = NULL},
-          .dependencyCount = 2,
+          .dependencyCount = context->window_depth ? 3 : 2,
           .pDependencies =
               (VkSubpassDependency[]){
                   {.srcSubpass = VK_SUBPASS_EXTERNAL,
@@ -402,9 +404,24 @@ void _tcontext_create_renderpass(tcontext* context, bool load,
                    .srcAccessMask = 0,
                    .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                   .dependencyFlags = 0}}},
+                   .dependencyFlags = 0},
+                  // Keep the Android passes compatible and make the off-screen color visible to ImGui.
+                  {.srcSubpass = 0,
+                   .dstSubpass = VK_SUBPASS_EXTERNAL,
+                   .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   .dstAccessMask = VK_ACCESS_SHADER_READ_BIT}}},
       NULL, renderpass);
 }
+
+#ifdef __ANDROID__
+VkRenderPass tcontext_create_scene_pass(tcontext* context) {
+  VkRenderPass pass;
+  create_target_pass(context, false, true, &pass);
+  return pass;
+}
+#endif
 
 void _tcontext_create_views(tcontext* context) {
   vkGetSwapchainImagesKHR(context->device, context->swapchain,
@@ -659,12 +676,12 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
   _tcontext_create_device(context);
   _tcontext_create_swapchain(context, vsync);
 #ifdef __ANDROID__
-  context->window_depth = context->surface_format.format == VK_FORMAT_R8G8B8A8_UNORM;
+  context->window_depth = true;
 #else
   context->window_depth = false;
 #endif
-  _tcontext_create_renderpass(context, false, &context->renderpass);
-  _tcontext_create_renderpass(context, true, &context->load_renderpass);
+  create_target_pass(context, false, false, &context->renderpass);
+  create_target_pass(context, true, false, &context->load_renderpass);
   // The views may need the allocator (window_depth).
   _tcontext_create_allocator(context);
   _tcontext_create_views(context);

@@ -116,7 +116,7 @@ workspace "vlither"
     files { "app/src/**.c", "app/src/**.cpp" }
     prebuildcommands { "python3 ../../tools/compile_food_shader.py" }
     defines {
-      "APP_VERSION=\"2.97.29\"",
+      "APP_VERSION=\"2.97.30\"",
       "SETTINGS_VERSION=\"2.2\""
     }
 

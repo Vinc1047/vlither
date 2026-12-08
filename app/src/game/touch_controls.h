@@ -2,7 +2,7 @@
  * File:   app/src/game/touch_controls.h
  * Author: Vinc1047
  * Added:  2026-11-28
- * Last Edited by: Vinc1047 [2026-11-29]
+ * Last Edited by: Vinc1047 [2026-12-02]
  *
  * Notes:
  *  - the Android side is apk-implementation/pc-port/android_touch.c (controls) and android_glfw.c (devices)
@@ -17,6 +17,7 @@ struct tenv;
 #ifdef __ANDROID__
 // Each frame of a game: playing while the player's own snake is alive. Draws the controls.
 void touch_controls_frame(struct tenv* env, bool playing);
+void touch_controls_draw(struct tenv* env);
 // Whether a finger boosts the snake now.
 bool touch_controls_boost(void);
 // The zoom the fingers asked for since the last call, as a factor (1 for none).
@@ -30,11 +31,16 @@ bool touch_controls_mouse(void);
 // Where the laser and the crosshair point while touch steers: a little ahead of the snake, or under the finger
 // in finger steering. False (at left as it was) while a mouse is used or outside a game.
 bool touch_controls_aim(struct tenv* env, float at[2]);
-// Customize Positions (Settings -> General -> Controls -> Touch Controls): drag the controls where they suit.
+// The current editor surface consumes drags immediately. Pinch-enabled surfaces get wheel events.
+void touch_controls_canvas(bool pinch);
+// Customize Positions (Settings -> General -> Mobile): drag the controls where they suit.
 void touch_controls_edit_open(struct tenv* env);
 void touch_controls_editor(struct tenv* env);
+void touch_controls_shape_editor(struct tenv* env, bool open);
 #else
+#define touch_controls_canvas(pinch) ((void)0)
 #define touch_controls_frame(env, playing) ((void)0)
+#define touch_controls_draw(env) ((void)0)
 #define touch_controls_boost() false
 #define touch_controls_take_zoom() 1.0f
 #define touch_controls_keyboard() true

@@ -1,3 +1,4 @@
+#include "../game/touch_controls.h"
 #include "game_layout_editor.h"
 #include "game_layout_media.h"
 
@@ -312,8 +313,8 @@ static void sample_boxes(tenv* env, ImVec2 start, ImVec2 span, preview_item boxe
   BOX(HUD_HOTKEYS, edge, edge + (social ? 4 * line : 0), hot_width, hot_height);
   BOX(HUD_MINIMAP, right - map, (ntl ? ntl_map_bottom : bottom - (social ? line : 0)) - map,
       map, map + (social ? line : 0));
-  BOX(HUD_PARTY, edge, (social ? bottom_rows : classic ? bottom - stats_height : bottom - perf_height - 12 * scale) - party_height - 6 * scale,
-      stats * 12, party_height);
+  // Under the Top 10, centred on it (its default spot in a game since 2026-12-07).
+  BOX(HUD_PARTY, fmaxf(edge, right - w * .5f - stats * 6), edge + h + 6 * scale, stats * 12, party_height);
   if (social) {
     BOX(HUD_CURRENT_CLAN, edge, edge, stats * 20, line);
     BOX(HUD_PLAYER_NAME, edge, edge + line, stats * 6, line);
@@ -488,6 +489,7 @@ static void editor_canvas(tenv* env, ImVec2 room, int style) {
     setting_preview_embed(env, "TEXT_GAME_LAYOUT_EDITOR", preview_assist, room.x, room.y);
     igSetCursorScreenPos(at);
     igInvisibleButton("##layout_surface", room, 0);
+    touch_controls_canvas(false);
     bool hovered = igIsItemHovered(0);
     ImVec2 end_cursor;
     igGetCursorScreenPos(&end_cursor);

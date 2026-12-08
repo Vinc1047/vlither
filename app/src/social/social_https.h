@@ -123,7 +123,7 @@ finished:
 }
 static social_https_job* social_https_begin_internal(const char* url,const char* token,const char* body,const char* invite,size_t limit,const char* range,const char* etag){
   social_https_job* j=calloc(1,sizeof(*j));if(!j)return NULL;j->refs=2;j->response_limit=limit;
-  snprintf(j->url,sizeof(j->url),"%s",url);snprintf(j->token,sizeof(j->token),"%s",token);
+  snprintf(j->url,sizeof(j->url),"%s",url);if(token)snprintf(j->token,sizeof(j->token),"%s",token);
   if(range)snprintf(j->range,sizeof(j->range),"%s",range);if(etag)snprintf(j->if_range,sizeof(j->if_range),"%s",etag);
   // Header injection must not be possible through an enrollment code.
   if(invite&&invite[0]){if(strlen(invite)!=64||strspn(invite,"0123456789abcdefABCDEF")!=64){j->refs=1;social_https_release(j);return NULL;}snprintf(j->invite,sizeof(j->invite),"%s",invite);}
@@ -150,7 +150,7 @@ const char* social_device_id(void);
 typedef struct social_https_job {
   volatile LONG refs, done, cancelled;
   char url[768], token[65], invite[65], *request_body, *response;
-  bool form;
+  bool form, outside;
   size_t length; size_t response_limit;
   char range[96], if_range[96], etag[128], content_range[96];
   int status;
@@ -169,7 +169,7 @@ static DWORD WINAPI social_https_worker(void* arg){social_https_job* j=arg;if(so
 static social_https_job* social_https_start(social_https_job* j){if(!social_https_platform_fetch||!CreateThread(NULL,0,social_https_worker,j,0,NULL)){j->refs=1;social_https_release(j);return NULL;}return j;}
 static social_https_job* social_https_begin_internal(const char* url,const char* token,const char* body,const char* invite,size_t limit,const char* range,const char* etag){
   social_https_job* j=calloc(1,sizeof(*j));if(!j)return NULL;j->refs=2;j->response_limit=limit;
-  snprintf(j->url,sizeof(j->url),"%s",url);snprintf(j->token,sizeof(j->token),"%s",token);
+  snprintf(j->url,sizeof(j->url),"%s",url);if(token)snprintf(j->token,sizeof(j->token),"%s",token);
   if(range)snprintf(j->range,sizeof(j->range),"%s",range);if(etag)snprintf(j->if_range,sizeof(j->if_range),"%s",etag);
   if(invite&&invite[0]){if(strlen(invite)!=64||strspn(invite,"0123456789abcdefABCDEF")!=64){j->refs=1;social_https_release(j);return NULL;}snprintf(j->invite,sizeof(j->invite),"%s",invite);}
   if(body){size_t n=strlen(body)+1;j->request_body=malloc(n);if(!j->request_body){j->refs=1;social_https_release(j);return NULL;}memcpy(j->request_body,body,n);}
@@ -178,7 +178,7 @@ static social_https_job* social_https_begin_internal(const char* url,const char*
 static social_https_job* social_https_begin_invited(const char* url,const char* token,const char* body,const char* invite){return social_https_begin_internal(url,token,body,invite,SOCIAL_HTTPS_LIMIT,NULL,NULL);}
 static social_https_job* social_https_begin_limit(const char* url,const char* token,const char* body,size_t limit){return social_https_begin_internal(url,token,body,"",limit,NULL,NULL);}
 static social_https_job* social_https_begin(const char* url,const char* token,const char* body){return social_https_begin_invited(url,token,body,"");}
-static social_https_job* social_https_begin_outside(const char* url,const char* form){social_https_job* j=calloc(1,sizeof(*j));if(!j)return NULL;j->refs=2;j->response_limit=SOCIAL_HTTPS_LIMIT;j->form=form!=NULL;
+static social_https_job* social_https_begin_outside(const char* url,const char* form){social_https_job* j=calloc(1,sizeof(*j));if(!j)return NULL;j->refs=2;j->response_limit=SOCIAL_HTTPS_LIMIT;j->form=form!=NULL;j->outside=true;
   snprintf(j->url,sizeof(j->url),"%s",url);if(form){size_t n=strlen(form)+1;j->request_body=malloc(n);if(!j->request_body){j->refs=1;social_https_release(j);return NULL;}memcpy(j->request_body,form,n);}
   return social_https_start(j);}
 static social_https_job* social_https_begin_range(const char* url,const char* token,const char* range,const char* etag,size_t limit){return social_https_begin_internal(url,token,NULL,"",limit,range,etag);}

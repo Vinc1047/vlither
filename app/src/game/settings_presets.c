@@ -118,7 +118,7 @@ static void keep_personal(user_settings* into, const user_settings* from, bool h
   KEEP(head_marker_features_signature);KEEP(race_detection);KEEP(race_hints);KEEP(race_reach_along);KEEP(race_reach_side);
   KEEP(race_tuning_signature);KEEP(danger_hints_signature);KEEP(danger_hints);KEEP(race_level);KEEP(race_kill_reach);KEEP(race_death_reach);KEEP(race_head_share);KEEP(race_margin);
   if (hotkeys_too) {
-    KEEP(hotkeys);KEEP(head_marker_hotkey);KEEP(chat_hotkey);KEEP(save_that_hotkey);KEEP(hide_ui_hotkey);KEEP(team_menu_hotkey);KEEP(clone_skin_hotkey);KEEP(record_hotkey);KEEP(reverse_hotkey_signature);KEEP(reverse_steering_hotkey);KEEP(game_actions_signature);KEEP(game_actions);
+    KEEP(hotkeys);KEEP(head_marker_hotkey);KEEP(chat_hotkey);KEEP(save_that_hotkey);KEEP(hide_ui_hotkey);KEEP(team_menu_hotkey);KEEP(clone_skin_hotkey);KEEP(record_hotkey);KEEP(reverse_hotkey_signature);KEEP(reverse_steering_hotkey);KEEP(interaction_hotkey);KEEP(game_actions_signature);KEEP(game_actions);
   }
 }
 #undef KEEP
@@ -392,7 +392,7 @@ static bool preset_apply(int index, user_settings* settings, bool consume) {
       keep_personal(loaded, settings, false);
       // What a hotkey switched on while the preset was saved is not part of it.
       loaded->hide_ui_hotkey.mode = HIDE_UI_NOTHING;
-      loaded->hide_ui_hotkey.active = loaded->team_menu_hotkey.active = loaded->save_that_hotkey.active = loaded->clone_skin_hotkey.active = loaded->record_hotkey.active = false;
+      loaded->hide_ui_hotkey.active = loaded->team_menu_hotkey.active = loaded->save_that_hotkey.active = loaded->clone_skin_hotkey.active = loaded->record_hotkey.active = loaded->interaction_hotkey.active = false;
       for(int a=0;a<GAME_ACTION_COUNT;a++)loaded->game_actions[a].active=false;
     }
     if (file) fclose(file);
@@ -466,7 +466,7 @@ void settings_preset_from_shared(const user_settings* shared, const user_setting
   out->resolution_auto = current->resolution_auto;
   out->resolution_scale = current->resolution_scale;
   out->hide_ui_hotkey.mode = HIDE_UI_NOTHING;
-  out->hide_ui_hotkey.active = out->team_menu_hotkey.active = out->save_that_hotkey.active = out->clone_skin_hotkey.active = out->record_hotkey.active = false;
+  out->hide_ui_hotkey.active = out->team_menu_hotkey.active = out->save_that_hotkey.active = out->clone_skin_hotkey.active = out->record_hotkey.active = out->interaction_hotkey.active = false;
   for (int a = 0; a < GAME_ACTION_COUNT; a++) out->game_actions[a].active = false;
   user_settings_repair(out);
 }

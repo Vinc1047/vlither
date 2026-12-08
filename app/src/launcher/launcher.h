@@ -21,10 +21,10 @@
 #include <stddef.h>
 
 #define LAUNCHER_GAME_ARGUMENT "--game"
-#define LAUNCHER_CRASH_LOG "crashlog.txt"
-#define LAUNCHER_HARDWARE_FILE "hardware.txt"
+#define LAUNCHER_CRASH_LOG "app/res/user/crashlog.txt"
+#define LAUNCHER_HARDWARE_FILE "app/res/user/hardware.txt"
 // The graphics card the game runs on (gpu=<name>) and whether the launcher asks for it at each start (ask=1).
-#define LAUNCHER_SETTINGS_FILE "app/launcher.cfg"
+#define LAUNCHER_SETTINGS_FILE "app/res/config/launcher.cfg"
 
 // Call first in main(). True: this process is the game, go on. False: it was
 // the launcher and is done; *code is what main() returns.

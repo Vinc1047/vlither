@@ -54,7 +54,7 @@ static inline bool hotkey_binding_down(const tenv* env,int key){
 }
 static inline bool hotkey_binding_wheel_assigned(const user_settings* s,int key){
  for(int i=0;i<NUM_HOTKEYS;i++)if(s->hotkeys[i].key==key)return true;
- const hotkey* extra[]={&s->head_marker_hotkey,&s->chat_hotkey,&s->save_that_hotkey,&s->hide_ui_hotkey,&s->team_menu_hotkey,&s->clone_skin_hotkey,&s->record_hotkey,&s->reverse_steering_hotkey};
+ const hotkey* extra[]={&s->head_marker_hotkey,&s->chat_hotkey,&s->save_that_hotkey,&s->hide_ui_hotkey,&s->team_menu_hotkey,&s->clone_skin_hotkey,&s->record_hotkey,&s->reverse_steering_hotkey,&s->interaction_hotkey};
  for(size_t i=0;i<sizeof(extra)/sizeof(extra[0]);i++)if(extra[i]->key==key)return true;
  for(int i=0;i<GAME_ACTION_COUNT;i++)if(s->game_actions[i].key==key)return true;
  return false;

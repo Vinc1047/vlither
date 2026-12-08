@@ -49,6 +49,7 @@ static const char* clan_fullscreen_section_key(int section,bool manager){
     case CLAN_GAMEPLAY_TEAM:return "TEXT_CLAN_GAMEPLAY_TEAM";
     case CLAN_EMOJIS:return "TEXT_CLAN_EMOJIS";
     case CLAN_LEVEL:return "TEXT_CLAN_LEVEL_TAB";
+    case CLAN_ACHIEVEMENTS:return "TEXT_CLAN_ACHIEVEMENTS";
   }
   return "TEXT_CLAN_BDA5CE1B";
 }
@@ -206,13 +207,15 @@ static bool clan_fullscreen_zoom(const social_team* team){
 // A visitor's sections (not a member): Members unless hidden, Stats and Level unless the clan waits for review,
 // and Events, as the windowed preview has them.
 static void clan_visitor_nav(const social_team* team){
-  bool open[CLAN_SECTIONS]={0};open[CLAN_MEMBERS]=!team->hide_members;open[CLAN_STATS]=open[CLAN_LEVEL]=!team->pending_review;open[CLAN_EVENTS]=true;
+  bool open[CLAN_SECTIONS]={0};open[CLAN_MEMBERS]=!team->hide_members;open[CLAN_STATS]=open[CLAN_LEVEL]=!team->pending_review;open[CLAN_ACHIEVEMENTS]=!team->pending_review&&ui_social_is_developer();open[CLAN_EVENTS]=true;
   if(!open[clan_section])clan_section=open[CLAN_MEMBERS]?CLAN_MEMBERS:open[CLAN_STATS]?CLAN_STATS:CLAN_EVENTS;
   igPushStyleColor_Vec4(ImGuiCol_ChildBg,igGetStyle()->Colors[ImGuiCol_ChildBg]);igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,6);
   ui_social_begin_child("clan_nav",(ImVec2){igGetFontSize()*clan_nav_em,0},ImGuiChildFlags_Borders,0);
   if(open[CLAN_MEMBERS])clan_nav_item(CLAN_MEMBERS,0xe972,"TEXT_MEMBERS_1044A4C0",0,0,0);
   if(open[CLAN_STATS])clan_nav_item(CLAN_STATS,0xe99e,"TEXT_CLAN_STATS_TAB",0,0,0);
   if(open[CLAN_LEVEL])clan_nav_item(CLAN_LEVEL,0xe9d9,"TEXT_CLAN_LEVEL_TAB",0,0,0);
+  if(open[CLAN_ACHIEVEMENTS]){clan_nav_item(CLAN_ACHIEVEMENTS,0xe9d9,"TEXT_CLAN_ACHIEVEMENTS",0,0,0);ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);
+    if(clan_section!=CLAN_ACHIEVEMENTS&&!ui_settings_seen(CLAN_ACH_KEY))ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,CLAN_ACH_KEY);}
   clan_nav_item(CLAN_EVENTS,0xe953,"TEXT_EVENT_TAB",0,0,0);
   igEndChild();igPopStyleVar(1);igPopStyleColor(1);
 }
@@ -220,6 +223,7 @@ static void clan_visitor_body(const social_snapshot* d,const social_team* team){
   if(clan_section==CLAN_MEMBERS)clan_member_cards(d,team->id);
   if(clan_section==CLAN_STATS)clan_stats_view(d,team);
   if(clan_section==CLAN_LEVEL)draw_clan_level(team);
+  if(clan_section==CLAN_ACHIEVEMENTS){char key[16];snprintf(key,sizeof(key),"t%u",(unsigned)team->id);draw_clan_achievements(key);}
   if(clan_section==CLAN_EVENTS)draw_clan_events(d,team,NULL);
   igDummy((ImVec2){0,0});
 }

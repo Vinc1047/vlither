@@ -2,12 +2,14 @@
 #include "music_rooms.h"
 #include "../game/ai_dev_tools.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // The player's page (app/res/webview/player.html) as a virtual host of the web view, so that the embed has a real
 // https origin: Twitch's asks for the page it is in (its "parent"), YouTube's for a referrer.
 #define PLAYER_HOST "player.vlither.example"
 #define PLAYER_PAGE "https://" PLAYER_HOST "/player.html"
+#define SNAKEATAR_PAGE "https://snakeatar.vlither.example/editor"
 
 // The part of url after prefix (of a known host), up to the next /, ?, & or #, if it is a channel or video name.
 static bool url_name(const char* from, char* out, size_t size) {
@@ -28,6 +30,7 @@ static const char* after_host(const char* url, const char* const* hosts) {
 bool stream_player_page(const char* platform, const char* url, char* out, size_t size) {
   char name[72];
   if (!platform || !url) return false;
+  if (!strcmp(platform, "snakeatar")) return snprintf(out, size, "%s", SNAKEATAR_PAGE) < (int)size;
 #if VLITHER_AI_DEV_TOOLS
   if (!strcmp(platform, "ai")) return snprintf(out,size, "https://" PLAYER_HOST "/ai-tools.html") < (int)size;
 #endif
@@ -80,9 +83,12 @@ static wchar_t wanted[512], shown[512];
 static RECT wanted_bounds, shown_bounds;
 // The player's own fullscreen button (or a double click on the video): it then covers the whole game window.
 static bool fullscreen;
+static bool snakeatar_ready;
+static char* snakeatar_reply;
+static char* snakeatar_html;
 
 // The web view may open nothing of its own: a new window, or the page leaving the player, goes to the browser.
-static bool own_page(const wchar_t* uri) { return !wcsncmp(uri, L"https://" PLAYER_HOST L"/", wcslen(L"https://" PLAYER_HOST L"/")) || !wcscmp(uri, L"about:blank"); }
+static bool own_page(const wchar_t* uri) { return !wcsncmp(uri, L"https://" PLAYER_HOST L"/", wcslen(L"https://" PLAYER_HOST L"/")) || !wcscmp(uri, L"about:blank") || (snakeatar_html && !wcscmp(uri, L"" SNAKEATAR_PAGE)); }
 static void open_outside(const wchar_t* uri) { if (!wcsncmp(uri, L"https://", 8)) ShellExecuteW(NULL, L"open", uri, NULL, NULL, SW_SHOWNORMAL); }
 
 // The COM objects WebView2 calls back, each a static one: their counts never matter.
@@ -113,9 +119,9 @@ static HRESULT STDMETHODCALLTYPE navigation(ICoreWebView2NavigationStartingEvent
 static ICoreWebView2NavigationStartingEventHandlerVtbl navigation_calls = {ICoreWebView2NavigationStartingEventHandler_query, ICoreWebView2NavigationStartingEventHandler_add, ICoreWebView2NavigationStartingEventHandler_release, navigation};
 static ICoreWebView2NavigationStartingEventHandler navigation_handler = {&navigation_calls};
 
+STATIC_UNKNOWN(ICoreWebView2WebMessageReceivedEventHandler, IID_ICoreWebView2WebMessageReceivedEventHandler)
 #if VLITHER_AI_DEV_TOOLS
 // Only the bundled top-level workbench may invoke authenticated developer requests.
-STATIC_UNKNOWN(ICoreWebView2WebMessageReceivedEventHandler, IID_ICoreWebView2WebMessageReceivedEventHandler)
 static HRESULT STDMETHODCALLTYPE ai_message(ICoreWebView2WebMessageReceivedEventHandler* self, ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args){
  (void)self;(void)sender;LPWSTR source=NULL,text=NULL;
  if(SUCCEEDED(ICoreWebView2WebMessageReceivedEventArgs_get_Source(args,&source))&&source&&!wcscmp(source,L"https://" PLAYER_HOST L"/ai-tools.html")&&SUCCEEDED(ICoreWebView2WebMessageReceivedEventArgs_TryGetWebMessageAsString(args,&text))&&text){
@@ -126,6 +132,71 @@ static HRESULT STDMETHODCALLTYPE ai_message(ICoreWebView2WebMessageReceivedEvent
 static ICoreWebView2WebMessageReceivedEventHandlerVtbl ai_message_calls={ICoreWebView2WebMessageReceivedEventHandler_query,ICoreWebView2WebMessageReceivedEventHandler_add,ICoreWebView2WebMessageReceivedEventHandler_release,ai_message};
 static ICoreWebView2WebMessageReceivedEventHandler ai_message_handler={&ai_message_calls};
 #endif
+static HRESULT STDMETHODCALLTYPE snakeatar_message(ICoreWebView2WebMessageReceivedEventHandler* self, ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) {
+  (void)self; (void)sender;
+  if (!visible || wcscmp(shown, L"" SNAKEATAR_PAGE)) return S_OK;
+  LPWSTR source = NULL, payload = NULL;
+  if (SUCCEEDED(ICoreWebView2WebMessageReceivedEventArgs_get_Source(args, &source)) && source &&
+      !wcscmp(source, L"" SNAKEATAR_PAGE) &&
+      SUCCEEDED(ICoreWebView2WebMessageReceivedEventArgs_TryGetWebMessageAsString(args, &payload)) && payload) {
+    if (!wcscmp(payload, L"ready")) snakeatar_ready = true;
+    else if (!snakeatar_reply) {
+      size_t size = wcslen(payload) + 1;
+      if (size <= 262149) {
+        char* text = malloc(size);
+        if (text && WideCharToMultiByte(CP_UTF8, 0, payload, -1, text, (int)size, NULL, NULL)) snakeatar_reply = text;
+        else free(text);
+      }
+    }
+  }
+  CoTaskMemFree(source);
+  CoTaskMemFree(payload);
+  return S_OK;
+}
+static ICoreWebView2WebMessageReceivedEventHandlerVtbl snakeatar_message_calls = {
+  ICoreWebView2WebMessageReceivedEventHandler_query, ICoreWebView2WebMessageReceivedEventHandler_add,
+  ICoreWebView2WebMessageReceivedEventHandler_release, snakeatar_message
+};
+static ICoreWebView2WebMessageReceivedEventHandler snakeatar_message_handler = {&snakeatar_message_calls};
+
+STATIC_UNKNOWN(ICoreWebView2WebResourceRequestedEventHandler, IID_ICoreWebView2WebResourceRequestedEventHandler)
+static HRESULT STDMETHODCALLTYPE snakeatar_resource(ICoreWebView2WebResourceRequestedEventHandler* self, ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* args) {
+  (void)self; (void)sender;
+  if (!snakeatar_html || !player_environment) return S_OK;
+  IStream* body = NULL;
+  if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &body))) return S_OK;
+  ICoreWebView2WebResourceResponse* response = NULL;
+  LARGE_INTEGER zero = {0};
+  if (SUCCEEDED(IStream_Write(body, snakeatar_html, (ULONG)strlen(snakeatar_html), NULL)) &&
+      SUCCEEDED(IStream_Seek(body, zero, STREAM_SEEK_SET, NULL)) &&
+      SUCCEEDED(ICoreWebView2Environment_CreateWebResourceResponse(player_environment, body, 200, L"OK",
+          L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n", &response)) && response) {
+    ICoreWebView2WebResourceRequestedEventArgs_put_Response(args, response);
+    ICoreWebView2WebResourceResponse_Release(response);
+  }
+  IStream_Release(body);
+  return S_OK;
+}
+static ICoreWebView2WebResourceRequestedEventHandlerVtbl snakeatar_resource_calls = {
+  ICoreWebView2WebResourceRequestedEventHandler_query, ICoreWebView2WebResourceRequestedEventHandler_add,
+  ICoreWebView2WebResourceRequestedEventHandler_release, snakeatar_resource
+};
+static ICoreWebView2WebResourceRequestedEventHandler snakeatar_resource_handler = {&snakeatar_resource_calls};
+
+bool stream_player_snakeatar_begin(const char* html) {
+  char* page = strdup(html);
+  if (!page) return false;
+  free(snakeatar_html);
+  snakeatar_html = page;
+  return true;
+}
+char* stream_player_snakeatar_take(void) {
+  char* reply = snakeatar_reply;
+  snakeatar_reply = NULL;
+  return reply;
+}
+bool stream_player_snakeatar_ready(void) { return snakeatar_ready; }
+
 void stream_player_ai_reply(const char* json){
 #if VLITHER_AI_DEV_TOOLS
  if(!view)return;wchar_t* text=calloc(strlen(json)+1,sizeof(wchar_t));
@@ -152,6 +223,18 @@ static void apply(void) {
     ICoreWebView2_Navigate(view, L"about:blank"); shown[0] = 0;
     SetFocus(parent);
   }
+}
+
+void stream_player_snakeatar_close(void) {
+  if (!wcscmp(shown, L"" SNAKEATAR_PAGE) || (requested && !wcscmp(wanted, L"" SNAKEATAR_PAGE))) {
+    requested = kept = false;
+    apply();
+  }
+  free(snakeatar_html);
+  snakeatar_html = NULL;
+  free(snakeatar_reply);
+  snakeatar_reply = NULL;
+  snakeatar_ready = false;
 }
 
 // The page asks for fullscreen, or leaves it (Esc, the button again): the player grows to the game window and back.
@@ -186,6 +269,9 @@ static HRESULT STDMETHODCALLTYPE controller_created(ICoreWebView2CreateCoreWebVi
   }
   EventRegistrationToken token;
   ICoreWebView2_add_NewWindowRequested(view, &new_window_handler, &token);
+  ICoreWebView2_add_WebMessageReceived(view, &snakeatar_message_handler, &token);
+  ICoreWebView2_AddWebResourceRequestedFilter(view, L"" SNAKEATAR_PAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+  ICoreWebView2_add_WebResourceRequested(view, &snakeatar_resource_handler, &token);
 #if VLITHER_AI_DEV_TOOLS
   ICoreWebView2_add_WebMessageReceived(view,&ai_message_handler,&token);
 #endif
@@ -206,9 +292,6 @@ static HRESULT STDMETHODCALLTYPE controller_created(ICoreWebView2CreateCoreWebVi
 static ICoreWebView2CreateCoreWebView2ControllerCompletedHandlerVtbl controller_calls = {ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_query, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_add, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler_release, controller_created};
 static ICoreWebView2CreateCoreWebView2ControllerCompletedHandler controller_handler = {&controller_calls};
 
-#if !VLITHER_AI_DEV_TOOLS
-STATIC_UNKNOWN(ICoreWebView2WebMessageReceivedEventHandler, IID_ICoreWebView2WebMessageReceivedEventHandler)
-#endif
 static HRESULT STDMETHODCALLTYPE music_message_received(ICoreWebView2WebMessageReceivedEventHandler* self,
     ICoreWebView2* sender, ICoreWebView2WebMessageReceivedEventArgs* args) {
   (void)self; (void)sender;
@@ -340,9 +423,11 @@ static void start(void) {
 void stream_player_show(struct GLFWwindow* window, const char* platform, const char* url, float x, float y, float w, float h) {
   char page[256];
   if (!window || !stream_player_page(platform, url, page, sizeof(page)) || w < 2 || h < 2) return;
+  if (!strcmp(platform, "snakeatar") && !snakeatar_html) return;
   parent = glfwGetWin32Window(window);
   if (state == STREAM_PLAYER_IDLE) start();
   if (state == STREAM_PLAYER_FAILED) return;
+  if (!strcmp(platform, "snakeatar")) fullscreen = false;
   requested = true;
   MultiByteToWideChar(CP_UTF8, 0, page, -1, wanted, 512);
   // ImGui's coordinates are the window's; the web view's are its client area's pixels.
@@ -404,6 +489,10 @@ void stream_player_frame(void) {
 int stream_player_state(void) { return state; }
 bool stream_player_fullscreen(void) { return fullscreen && visible; }
 #else
+bool stream_player_snakeatar_begin(const char* html) { (void)html; return false; }
+void stream_player_snakeatar_close(void) {}
+char* stream_player_snakeatar_take(void) { return NULL; }
+bool stream_player_snakeatar_ready(void) { return false; }
 void music_player_keep_playing(struct GLFWwindow* window) { (void)window; }
 bool music_player_ready(void) { return false; }
 unsigned music_player_process(void) { return 0; }

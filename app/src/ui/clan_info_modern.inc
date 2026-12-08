@@ -1,3 +1,13 @@
+// File:   app/src/ui/clan_info_modern.inc
+// Author: Vinc1047
+// Added:  before 2026-12-06
+// Last Edited by: Vinc1047 [2026-12-07]
+//
+// Notes:
+//  - Included by social_ui.c after clan_fullscreen.inc; the classic popup stays one click away.
+//  - Member Cards (2026-12-07): the clan's Clan Member Cards, always public for claimable clans, New key
+//    CLAN_CLAIMABLE_CARDS. Achievements (the clan-made ones) are DEV WIP, developers only.
+
 // Fullscreen claimable-clan page, built like the Vlither-Social clan page (clan_fullscreen.inc): a hero with the
 // banner, picture, name, tags and stat tiles, a section list on the left and the chosen section in a card. Included
 // by social_ui.c after clan_fullscreen.inc. The original renderer (clan_info_popup_classic) stays one click away.
@@ -24,7 +34,7 @@ static void clan_info_milestones(const social_snapshot* d,const clan_board_entry
  if(side_by_side)igTableNextColumn();else igSpacing();
  clan_info_card_begin("##milestone_value",(ImVec2){0,value_height});igTextDisabled("%s",LocalizeText("TEXT_CLAN_MILESTONE_VALUE"));igSpacing();
  center_row(value_width);
- for(int k=0;k<5;k++){if(k)igSameLine(0,-1);char label[24];snprintf(label,sizeof(label),"%dk",marks[k]/1000);bool active=mark==marks[k]&&changed_at<0;if(active)igPushStyleColor_Vec4(ImGuiCol_Button,igGetStyle()->Colors[ImGuiCol_ButtonActive]);if(igButton(label,(ImVec2){0,0})){mark=draft=marks[k];changed_at=-1;}if(active)igPopStyleColor(1);}
+ for(int k=0;k<5;k++){if(k)igSameLine(0,-1);char label[24];snprintf(label,sizeof(label),"%dk",marks[k]/1000);bool active=mark==marks[k]&&changed_at<0;if(active)igPushStyleColor_Vec4(ImGuiCol_Button,igGetStyle()->Colors[ImGuiCol_ButtonActive]);igPushStyleColor_Vec4(ImGuiCol_Text,milestone_score_color(marks[k]));if(igButton(label,(ImVec2){0,0})){mark=draft=marks[k];changed_at=-1;}igPopStyleColor(active?2:1);}
  igSameLine(0,8);igSetNextItemWidth(input_width);
  if(igInputInt("##clan_custom_goal",&draft,0,0,ImGuiInputTextFlags_CharsDecimal)){changed_at=igGetTime();ui_settings_mark_seen(goal_key);}
  if(igIsItemActive())ui_settings_mark_seen(goal_key);
@@ -38,8 +48,8 @@ static void clan_info_milestones(const social_snapshot* d,const clan_board_entry
  clan_milestone_list(d,"##clan_milestones",entry->key,*period,region,day,mark,0);
 }
 // The claimable page's sections; ids apart from the clan page's in clan_nav_row.
-enum {CLAN_INFO_STATS,CLAN_INFO_MILESTONES};
-static const char* clan_info_section_key(int section){return section==CLAN_INFO_MILESTONES?"WEB_031":"TEXT_CLAN_STATS_TAB";}
+enum {CLAN_INFO_STATS,CLAN_INFO_MILESTONES,CLAN_INFO_ACHIEVEMENTS,CLAN_INFO_CARDS};
+static const char* clan_info_section_key(int section){return section==CLAN_INFO_MILESTONES?"WEB_031":section==CLAN_INFO_ACHIEVEMENTS?"TEXT_CLAN_ACHIEVEMENTS":section==CLAN_INFO_CARDS?"TEXT_CLAN_MEMBER_CARDS":"TEXT_CLAN_STATS_TAB";}
 // The hero, as clan_fullscreen_hero draws a clan's: the claimable art (banner as a cover, picture), else the
 // clan colour and its tag on a plate. Tiles lead to their sections.
 static void clan_info_hero(const clan_board_entry* e,int* section){
@@ -85,7 +95,7 @@ static void clan_info_hero(const clan_board_entry* e,int* section){
   clan_dotted_number(e->best,value,sizeof(value));
   if(clan_fullscreen_tile((ImVec2){tx,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe9d9,value,LocalizeText("TEXT_BEST_SCORE_603E8742"),(ImVec4){.45f,.75f,1,1},-1,true))*section=CLAN_INFO_MILESTONES;
   snprintf(value,sizeof(value),"%d",e->score_50k);
-  if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe953,value,LocalizeText("TEXT_PROFILE_50K"),(ImVec4){.8f,.5f,.3f,1},-1,true))*section=CLAN_INFO_MILESTONES;
+  if(clan_fullscreen_tile((ImVec2){tx+tile_w+gap,ty+tile_h+gap},(ImVec2){tile_w,tile_h},0xe953,value,LocalizeText("WEB_GAMES_50K"),(ImVec4){.8f,.5f,.3f,1},-1,true))*section=CLAN_INFO_MILESTONES;
  }
  igSetCursorScreenPos(at);igDummy((ImVec2){room.x,height});
 }
@@ -96,6 +106,14 @@ static void clan_info_nav(int* section){
  if(clan_nav_row(101,0xe9d9,"WEB_031",0,0,0,*section==CLAN_INFO_MILESTONES,-1))*section=CLAN_INFO_MILESTONES;
  // the custom goal came later than Milestones: its bubble shows the way there until the field is used
  if(!ui_settings_seen("TEXT_CLAN_CUSTOM_GOAL")&&*section!=CLAN_INFO_MILESTONES){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"TEXT_CLAN_CUSTOM_GOAL");}
+ // Member Cards (clan_competition.inc): added after the page, so with its own New bubble, seen once a card is shown.
+ if(clan_nav_row(103,0xe972,"TEXT_CLAN_MEMBER_CARDS",0,0,0,*section==CLAN_INFO_CARDS,-1))*section=CLAN_INFO_CARDS;
+ if(!ui_settings_seen("CLAN_CLAIMABLE_CARDS")){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,"CLAN_CLAIMABLE_CARDS");}
+ // Achievements (clan_achievements_ui.inc): the clan-made ones, DEV WIP, developers only.
+ if(ui_social_is_developer()){
+  if(clan_nav_row(102,0xe9d9,"TEXT_CLAN_ACHIEVEMENTS",0,0,0,*section==CLAN_INFO_ACHIEVEMENTS,-1))*section=CLAN_INFO_ACHIEVEMENTS;
+  if(*section!=CLAN_INFO_ACHIEVEMENTS&&!ui_settings_seen(CLAN_ACH_KEY)){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(hi.x-ui_settings_new_bubble_width()-6,lo.y,hi.y-lo.y,CLAN_ACH_KEY);}
+ }else if(*section==CLAN_INFO_ACHIEVEMENTS)*section=CLAN_INFO_STATS;
  // how to claim it, under the sections as the clan page has Manage there
  igSpacing();igSeparator();igSpacing();igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_TOP_CLANS_CLAIM_INTRO"));igPopTextWrapPos();
  igEndChild();igPopStyleVar(1);igPopStyleColor(1);
@@ -134,6 +152,8 @@ static void clan_info_popup(const social_snapshot* d,int period,int region,long 
   // Stats is the clan page's own (tiles, MVP, Insight, discarded scores, tracked players); the board's entry fills
   // in while the Stats board has not loaded this clan.
   if(section==CLAN_INFO_STATS){clan_stats_fallback=e;clan_stats_view_key(d,e->key,clan_entry_color(e));clan_stats_fallback=NULL;}
+  else if(section==CLAN_INFO_ACHIEVEMENTS){char key[16];snprintf(key,sizeof(key),"c%u",(unsigned)e->claimable);draw_clan_achievements(key);}
+  else if(section==CLAN_INFO_CARDS)clan_claimable_member_cards(d,e->claimable,clan_entry_color(e));
   else clan_info_milestones(d,e,&milestone_period,region,day);
   igDummy((ImVec2){0,0});
   igEndChild();

@@ -1,4 +1,18 @@
-enum {CLAN_COMP_MEDALS=6, CLAN_COMP_MATCHES=20, CLAN_COMP_MOMENTS=12, CLAN_COMP_ROWS=256};
+/*
+ * File:   app/src/ui/clan_competition.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-07
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - The Clan Member Card window (backend clan_competition.go), included by social_ui.c.
+ *  - 2026-12-07: also for claimable clans (clan_comp.clan "c<id>", always public) and for visitors of a Vlither clan
+ *    that made its cards public (team->public_cards). The developers' member achievements (backend
+ *    member_achievements.go) follow the six built-in medals: index CLAN_COMP_MEDALS and up.
+ *  - New keys: CLAN_MEMBER_CARD (members), CLAN_CARDS_VISIT (visitors), CLAN_CLAIMABLE_CARDS (claimable clan page),
+ *    each seen once a card or the standings are shown from that way in.
+ */
+enum {CLAN_COMP_MEDALS=6, CLAN_COMP_CUSTOM=40, CLAN_COMP_ALL=CLAN_COMP_MEDALS+CLAN_COMP_CUSTOM, CLAN_COMP_MATCHES=20, CLAN_COMP_MOMENTS=12, CLAN_COMP_ROWS=256};
 
 typedef struct {
   char key[16], name[96], handle[36];
@@ -7,7 +21,11 @@ typedef struct {
   int64_t joined;
   int role, week, week_best, week_rank, season, season_rank, total, total_rank, best, best_rank, games, average;
   int medals[CLAN_COMP_MEDALS];
+  long long extra[CLAN_COMP_CUSTOM]; // the member achievements' values, read for the card's own player only
 } clan_comp_player;
+
+// A member achievement made by the developers; metric as the backend's memberAchievementMetrics.
+typedef struct { unsigned id; char name[48], desc[136]; int metric; long long param, goals[4]; } clan_comp_custom;
 
 typedef struct { int score, points, medal, tier; int64_t at; bool weekly; } clan_comp_activity;
 
@@ -15,6 +33,12 @@ static struct {
   bool loaded, failed;
   social_id team, viewer;
   char key[16];
+  // A claimable clan's key ("c5", empty for a Vlither clan), with its colour, tag and name from the answer's about.
+  char clan[16], tag[24], name[96];
+  ImVec4 color;
+  bool member, claimable;
+  int custom_count;
+  clan_comp_custom custom[CLAN_COMP_CUSTOM];
   int selected, tab, weekly_count, tracked_count, match_count, moment_count;
   int64_t clan_score;
   int goals[CLAN_COMP_MEDALS][4];
@@ -119,8 +143,29 @@ static int clan_comp_read_activity(struct mg_str json,const char* list,clan_comp
     rows[i].weekly=!strcmp(kind,"weekly");
     rows[i].medal=!strcmp(kind,"medal")?clan_comp_number(json,base,"medal"):-1;
     rows[i].tier=clan_comp_number(json,base,"tier");
+    if(!strcmp(kind,"custom")){
+      unsigned id=(unsigned)clan_comp_number(json,base,"achievement");
+      rows[i].medal=-2;
+      for(int c=0;c<clan_comp.custom_count;c++)if(clan_comp.custom[c].id==id)rows[i].medal=CLAN_COMP_MEDALS+c;
+    }
   }
   return count;
+}
+
+static void clan_comp_read_custom(struct mg_str json){
+  clan_comp.custom_count=0;
+  for(int i=0;i<CLAN_COMP_CUSTOM;i++){
+    char base[48];snprintf(base,sizeof(base),"$.achievements[%d]",i);
+    clan_comp_custom* a=&clan_comp.custom[clan_comp.custom_count];
+    a->id=(unsigned)clan_comp_time(json,base,"id");
+    if(!a->id)break;
+    clan_comp_string(json,base,"name",a->name,sizeof(a->name));
+    clan_comp_string(json,base,"desc",a->desc,sizeof(a->desc));
+    a->metric=clan_comp_number(json,base,"metric");
+    a->param=clan_comp_time(json,base,"param");
+    for(int j=0;j<4;j++){char path[64];snprintf(path,sizeof(path),"%s.goals[%d]",base,j);double v=0;mg_json_get_num(json,path,&v);a->goals[j]=(long long)v;}
+    clan_comp.custom_count++;
+  }
 }
 
 static void clan_comp_poll(void){
@@ -132,8 +177,17 @@ static void clan_comp_poll(void){
       clan_comp.failed=job->status!=200;
       if(!clan_comp.failed){
         struct mg_str json=mg_str_n(job->response?job->response:"",job->length);
+        clan_comp_read_custom(json);
         clan_comp.failed=clan_comp.key[0]&&!clan_comp_read_player(json,"$.player",&clan_comp.player);
+        for(int i=0;i<clan_comp.custom_count&&clan_comp.key[0];i++){
+          char path[48];snprintf(path,sizeof(path),"$.player.extra[%d]",i);double v=0;mg_json_get_num(json,path,&v);clan_comp.player.extra[i]=(long long)v;
+        }
         clan_comp.clan_score=clan_comp_time(json,"$","clanScore");
+        clan_comp_string(json,"$.about","tag",clan_comp.tag,sizeof(clan_comp.tag));
+        clan_comp_string(json,"$.about","name",clan_comp.name,sizeof(clan_comp.name));
+        // an older backend has no about: only members got this far then
+        clan_comp.member=true;mg_json_get_bool(json,"$.about.member",&clan_comp.member);
+        mg_json_get_bool(json,"$.about.claimable",&clan_comp.claimable);
         if(!clan_comp.key[0]){
           clan_comp.weekly_count=clan_comp_read_list(json,"weekly",clan_comp.weekly);
           clan_comp.tracked_count=clan_comp_read_list(json,"tracked",clan_comp.tracked);
@@ -152,7 +206,8 @@ static void clan_comp_poll(void){
   }
   if(!clan_comp_open||clan_comp.loaded||clan_comp_job)return;
   char path[128],url[512];
-  snprintf(path,sizeof(path),"/v1/clan-competition?team=%u&player=%s",clan_comp.team,clan_comp.key);
+  if(clan_comp.clan[0])snprintf(path,sizeof(path),"/v1/clan-competition?clan=%s&player=%s&custom=1",clan_comp.clan,clan_comp.key);
+  else snprintf(path,sizeof(path),"/v1/clan-competition?team=%u&player=%s&custom=1",clan_comp.team,clan_comp.key);
   clan_comp_requested=clan_comp_generation;
   if(social_remote_address(&service,path,url,sizeof(url)))clan_comp_job=social_https_begin(url,service.session.token,NULL);
   if(!clan_comp_job)clan_comp.loaded=clan_comp.failed=true;
@@ -190,17 +245,30 @@ static void clan_comp_poll(void){clan_comp.loaded=clan_comp.failed=true;}
 static void clan_claimables_poll(social_id team){(void)team;}
 #endif
 
-static void clan_comp_open_player(social_id team,const char* key){
-  char player[16];
+// clan: a claimable clan's key ("c5") with its colour, NULL for the Vlither clan team.
+static void clan_comp_open_in(social_id team,const char* clan,ImVec4 color,const char* key){
+  char player[16],claimable[16];
   snprintf(player,sizeof(player),"%s",key?key:"");
+  snprintf(claimable,sizeof(claimable),"%s",clan?clan:"");
   memset(&clan_comp,0,sizeof(clan_comp));
   snprintf(clan_comp.key,sizeof(clan_comp.key),"%s",player);
+  snprintf(clan_comp.clan,sizeof(clan_comp.clan),"%s",claimable);
+  clan_comp.color=color;
   clan_comp.team=team;
   clan_comp.viewer=service.session.user_id;
 #if defined(_WIN32) || defined(VLITHER_WIN32_API)
   clan_comp_generation++;
 #endif
   raise_window(&clan_comp_open);
+  // in front of the window it was opened from (ui_social_front_after_clips), and kept there over the leaderboard
+  clan_comp_front_until=igGetFrameCount()+2;
+  clan_comp_keep_front=social_env&&social_env->usr->gdata.curr_screen==COMMUNITY_BOARDS;
+}
+static void clan_comp_open_player(social_id team,const char* key){clan_comp_open_in(team,NULL,(ImVec4){0},key);}
+// Back to the standings of the clan already open (Vlither or claimable).
+static void clan_comp_reopen(const char* key){
+  if(clan_comp.clan[0]){char clan[16];snprintf(clan,sizeof(clan),"%s",clan_comp.clan);clan_comp_open_in(0,clan,clan_comp.color,key);}
+  else clan_comp_open_player(clan_comp.team,key);
 }
 
 
@@ -232,7 +300,11 @@ static void clan_comp_format(long long value,char* out,size_t size){
   for(size_t i=0;i<n&&o+1<size;i++){if(i&&(n-i)%3==0&&o+2<size)out[o++]=',';out[o++]=digits[i];}
   out[o]=0;
 }
+// The claimable page's inline list draws rows with its own clan's colour while the window may show another clan.
+static const ImVec4* clan_comp_accent_for;
 static ImVec4 clan_comp_accent(void){
+  if(clan_comp_accent_for)return *clan_comp_accent_for;
+  if(clan_comp.clan[0])return clan_comp.color;
   return clan_tag_color(social_get_team(social_service_get(&service),clan_comp.team));
 }
 // A tile's background: the card colour, a little lighter while hovered or chosen.
@@ -313,6 +385,7 @@ static bool clan_comp_row(const social_snapshot* d,const clan_comp_player* p,int
 }
 
 static void clan_comp_draw_rows(const social_snapshot* d,const clan_comp_player* rows,int count,bool weekly){
+  igPushID_Str(weekly?"weekly_standings":"tracked_players");
   for(int i=0;i<count;i++){
     const clan_comp_player* p=&rows[i];
     char detail[128],best[32];
@@ -321,15 +394,16 @@ static void clan_comp_draw_rows(const social_snapshot* d,const clan_comp_player*
     else snprintf(detail,sizeof(detail),"%s",p->role>=0?role_label((social_role)p->role):"");
     if(clan_comp_row(d,p,weekly?p->week_rank:p->total_rank,weekly?p->week:p->total,
         LocalizeText(weekly?"TEXT_CLAN_PERIOD_WEEK":"TEXT_CLAN_COMP_OVERALL"),detail)){
-      clan_comp_open_player(clan_comp.team,p->key);
+      clan_comp_reopen(p->key);
       break;
     }
   }
+  igPopID();
 }
 
 // The line over both views: back to the standings (on a player's card), the clan, and its all-time score.
 static bool clan_comp_top_bar(const social_snapshot* d){
-  bool back=false;const social_team* team=social_get_team(d,clan_comp.team);ImVec4 accent=clan_tag_color(team);
+  bool back=false;const social_team* team=clan_comp.clan[0]?NULL:social_get_team(d,clan_comp.team);ImVec4 accent=clan_comp_accent();
   if(clan_comp.key[0]){
     char label[128];snprintf(label,sizeof(label),"  %s###clan_comp_back",LocalizeText("TEXT_CLAN_COMP_WEEKLY"));
     back=igButton(label,(ImVec2){0,0});igSameLine(0,14);
@@ -343,13 +417,15 @@ static bool clan_comp_top_bar(const social_snapshot* d){
   float right=at.x+room.x;
   clan_comp_text(draw,(ImVec2){right-ssize.x,at.y+(line-ssize.y)*.5f},1.15f,true,igColorConvertFloat4ToU32(accent),score);
   clan_comp_text(draw,(ImVec2){right-ssize.x-csize.x-10,at.y+(line-csize.y)*.5f},.85f,false,clan_comp_muted(),caption);
-  if(team){
+  // a claimable clan is not in the snapshot: its tag and name came with the answer
+  const char* tag_text=team?team->tag:clan_comp.tag;const char* name_text=team?team->name:clan_comp.name;
+  if(team||clan_comp.tag[0]){
     float limit=right-ssize.x-csize.x-24;
-    snprintf(tag,sizeof(tag),"[%s]",team->tag[0]?team->tag:"?");
+    snprintf(tag,sizeof(tag),"[%s]",tag_text[0]?tag_text:"?");
     ImVec2 tsize=clan_comp_size(tag,1.05f,true);
     ImDrawList_PushClipRect(draw,at,(ImVec2){fmaxf(at.x,limit),at.y+line},true);
     clan_comp_text(draw,(ImVec2){at.x,at.y+(line-tsize.y)*.5f},1.05f,true,igColorConvertFloat4ToU32(accent),tag);
-    clan_comp_text(draw,(ImVec2){at.x+tsize.x+8,at.y+(line-igGetFontSize())*.5f},1,false,clan_comp_ink(),team->name);
+    clan_comp_text(draw,(ImVec2){at.x+tsize.x+8,at.y+(line-igGetFontSize())*.5f},1,false,clan_comp_ink(),name_text);
     ImDrawList_PopClipRect(draw);
   }
   igSpacing();
@@ -519,56 +595,75 @@ static void clan_comp_check(ImDrawList* draw,ImVec2 center,float size,ImU32 colo
   ImDrawList_AddPolyline(draw,points,3,color,0,size*.22f);
 }
 
+// Medal i: the six built-in ones, then the developers' member achievements.
+static int clan_comp_medal_count(void){return CLAN_COMP_MEDALS+clan_comp.custom_count;}
+static const char* clan_comp_medal_name(int i){return i<CLAN_COMP_MEDALS?LocalizeText(clan_comp_names[i]):clan_comp.custom[i-CLAN_COMP_MEDALS].name;}
+static long long clan_comp_medal_value(const clan_comp_player* p,int i){return i<CLAN_COMP_MEDALS?p->medals[i]:p->extra[i-CLAN_COMP_MEDALS];}
+static long long clan_comp_medal_goal(int i,int tier){return i<CLAN_COMP_MEDALS?clan_comp.goals[i][tier]:clan_comp.custom[i-CLAN_COMP_MEDALS].goals[tier];}
+static void clan_comp_medal_desc(int i,char* out,size_t size){
+  if(i<CLAN_COMP_MEDALS){snprintf(out,size,"%s",LocalizeText(clan_comp_desc[i]));return;}
+  const clan_comp_custom* a=&clan_comp.custom[i-CLAN_COMP_MEDALS];
+  if(a->desc[0]){snprintf(out,size,"%s",a->desc);return;}
+  // what it counts, from the metric: "%s" is the N of the two with one
+  static const char* const hints[]={"TEXT_CLAN_CARD_METRIC_GAMES","TEXT_CLAN_CARD_METRIC_POINTS","TEXT_CLAN_CARD_METRIC_SCORE","TEXT_CLAN_CARD_METRIC_BEST",
+    "TEXT_CLAN_CARD_METRIC_OVER","TEXT_CLAN_CARD_METRIC_WINS","TEXT_CLAN_CARD_METRIC_WEEK_MOST","TEXT_CLAN_CARD_METRIC_WEEKS"};
+  char n[32];clan_comp_format(a->param,n,sizeof(n));
+  snprintf(out,size,LocalizeText(hints[a->metric>=0&&a->metric<8?a->metric:0]),n);
+}
+static ImWchar clan_comp_medal_icon(int i){return i<CLAN_COMP_MEDALS?0xe9d9:0xe99e;}
+
 static void clan_comp_achievements(const clan_comp_player* p){
-  int earned[CLAN_COMP_MEDALS]={0},medals=0,tiers=0;
-  for(int i=0;i<CLAN_COMP_MEDALS;i++){
-    while(earned[i]<4&&clan_comp.goals[i][earned[i]]>0&&p->medals[i]>=clan_comp.goals[i][earned[i]])earned[i]++;
+  int total=clan_comp_medal_count(),earned[CLAN_COMP_ALL]={0},medals=0,tiers=0;
+  for(int i=0;i<total;i++){
+    while(earned[i]<4&&clan_comp_medal_goal(i,earned[i])>0&&clan_comp_medal_value(p,i)>=clan_comp_medal_goal(i,earned[i]))earned[i]++;
     if(earned[i])medals++;
     tiers+=earned[i];
   }
+  if(clan_comp.selected>=total)clan_comp.selected=0;
   float font=igGetFontSize();
   // Summary: medals and tiers, each with its bar.
   {
     clan_comp_grid g=clan_comp_grid_begin(2,2,font*2.6f+30);
     char value[32];
-    snprintf(value,sizeof(value),"%d / %d",medals,CLAN_COMP_MEDALS);
-    clan_comp_stat_tile(clan_comp_grid_cell(&g,0),(ImVec2){g.width,g.height},0xe9d9,LocalizeText("TEXT_CLAN_COMP_MEDALS"),value,-1,medals/(float)CLAN_COMP_MEDALS,achievement_tier_color(2));
-    snprintf(value,sizeof(value),"%d / %d",tiers,CLAN_COMP_MEDALS*4);
-    clan_comp_stat_tile(clan_comp_grid_cell(&g,1),(ImVec2){g.width,g.height},0xe99e,LocalizeText("TEXT_CLAN_COMP_TIERS"),value,-1,tiers/(float)(CLAN_COMP_MEDALS*4),achievement_tier_color(3));
+    snprintf(value,sizeof(value),"%d / %d",medals,total);
+    clan_comp_stat_tile(clan_comp_grid_cell(&g,0),(ImVec2){g.width,g.height},0xe9d9,LocalizeText("TEXT_CLAN_COMP_MEDALS"),value,-1,medals/(float)total,achievement_tier_color(2));
+    snprintf(value,sizeof(value),"%d / %d",tiers,total*4);
+    clan_comp_stat_tile(clan_comp_grid_cell(&g,1),(ImVec2){g.width,g.height},0xe99e,LocalizeText("TEXT_CLAN_COMP_TIERS"),value,-1,tiers/(float)(total*4),achievement_tier_color(3));
     clan_comp_grid_end(&g);
   }
   // Almost There: the three medals closest to their next tier.
   int close[3]={-1,-1,-1};
   for(int slot=0;slot<3;slot++){
     float best_ratio=0;
-    for(int i=0;i<CLAN_COMP_MEDALS;i++){
-      if(earned[i]==4||!p->medals[i]||i==close[0]||i==close[1])continue;
-      int goal=clan_comp.goals[i][earned[i]];
-      if(goal&&(float)p->medals[i]/goal>best_ratio){close[slot]=i;best_ratio=(float)p->medals[i]/goal;}
+    for(int i=0;i<total;i++){
+      long long value=clan_comp_medal_value(p,i);
+      if(earned[i]==4||!value||i==close[0]||i==close[1])continue;
+      long long goal=clan_comp_medal_goal(i,earned[i]);
+      if(goal&&(float)value/goal>best_ratio){close[slot]=i;best_ratio=(float)value/goal;}
     }
   }
   if(close[0]>=0){
     profile_card_begin("##competition_almost");
     igSeparatorText(LocalizeText("TEXT_CLAN_COMP_ALMOST"));
     for(int slot=0;slot<3&&close[slot]>=0;slot++){
-      int i=close[slot],goal=clan_comp.goals[i][earned[i]];
+      int i=close[slot];long long goal=clan_comp_medal_goal(i,earned[i]),value=clan_comp_medal_value(p,i);
       ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);float h=font+22;
       igPushID_Int(i);if(igInvisibleButton("##almost",(ImVec2){room.x,h},0))clan_comp.selected=i;bool hovered=igIsItemHovered(0);igPopID();
       ImDrawList* draw=igGetWindowDrawList();
       if(hovered){ImDrawList_AddRectFilled(draw,at,(ImVec2){at.x+room.x,at.y+h},clan_comp_tile_bg(true),6,0);igSetMouseCursor(ImGuiMouseCursor_Hand);}
       float medal=h-6;achievement_medal((ImVec2){at.x+4,at.y+3},medal,earned[i],false);
-      float x=at.x+medal+14;char count[48],a[24],b[24];clan_comp_format(p->medals[i],a,sizeof(a));clan_comp_format(goal,b,sizeof(b));snprintf(count,sizeof(count),"%s / %s",a,b);
+      float x=at.x+medal+14;char count[64],a[28],b[28];clan_comp_format(value,a,sizeof(a));clan_comp_format(goal,b,sizeof(b));snprintf(count,sizeof(count),"%s / %s",a,b);
       ImVec2 csize=clan_comp_size(count,.86f,false);
-      clan_comp_text(draw,(ImVec2){x,at.y+3},1,true,clan_comp_ink(),LocalizeText(clan_comp_names[i]));
+      clan_comp_text(draw,(ImVec2){x,at.y+3},1,true,clan_comp_ink(),clan_comp_medal_name(i));
       clan_comp_text(draw,(ImVec2){at.x+room.x-csize.x-6,at.y+3},.86f,false,clan_comp_muted(),count);
-      clan_comp_bar((ImVec2){x,at.y+h-9},at.x+room.x-6-x,5,(float)p->medals[i]/goal,achievement_tier_color(earned[i]));
+      clan_comp_bar((ImVec2){x,at.y+h-9},at.x+room.x-6-x,5,(float)value/goal,achievement_tier_color(earned[i]));
     }
     profile_card_end();
   }
-  // The six medals.
+  // Every medal: the six built-in ones, then the member achievements.
   int columns=clan_comp_columns(3,2,30);
-  clan_comp_grid g=clan_comp_grid_begin(CLAN_COMP_MEDALS,columns,fmaxf(80,font*3+36));
-  for(int i=0;i<CLAN_COMP_MEDALS;i++){
+  clan_comp_grid g=clan_comp_grid_begin(total,columns,fmaxf(80,font*3+36));
+  for(int i=0;i<total;i++){
     ImVec2 at=clan_comp_grid_cell(&g,i),end={at.x+g.width,at.y+g.height};
     igSetCursorScreenPos(at);igPushID_Int(i);
     if(igInvisibleButton("##medal",(ImVec2){g.width,g.height},0))clan_comp.selected=i;
@@ -582,7 +677,7 @@ static void clan_comp_achievements(const clan_comp_player* p){
     else{achievement_medal(pos,side,0,true);achievement_lock((ImVec2){pos.x+side*.5f,pos.y+side*.5f},false);}
     float x=pos.x+side+12,y=at.y+(g.height-(font*2+12))*.5f;
     ImDrawList_PushClipRect(draw,(ImVec2){x,at.y},(ImVec2){end.x-8,end.y},true);
-    clan_comp_text(draw,(ImVec2){x,y},1,true,clan_comp_ink(),LocalizeText(clan_comp_names[i]));
+    clan_comp_text(draw,(ImVec2){x,y},1,true,clan_comp_ink(),clan_comp_medal_name(i));
     if(earned[i])clan_comp_text(draw,(ImVec2){x,y+font+2},.88f,false,igColorConvertFloat4ToU32(achievement_tier_color(earned[i]-1)),LocalizeText(clan_comp_tiers[earned[i]-1]));
     else clan_comp_text(draw,(ImVec2){x,y+font+2},.88f,false,clan_comp_muted(),LocalizeText("TEXT_CLAN_COMP_LOCKED"));
     for(int j=0;j<4;j++){
@@ -591,19 +686,22 @@ static void clan_comp_achievements(const clan_comp_player* p){
       ImDrawList_AddRectFilled(draw,pip,(ImVec2){pip.x+12,pip.y+4},color,2,0);
     }
     ImDrawList_PopClipRect(draw);
+    // the member achievements carry a small star in the corner, apart from the built-in six
+    if(i>=CLAN_COMP_MEDALS)clan_comp_glyph(draw,(ImVec2){end.x-font-8,at.y+6},.8f,clan_comp_alpha(achievement_tier_color(2),.8f),clan_comp_medal_icon(i));
   }
   clan_comp_grid_end(&g);
   // The chosen medal: what it counts, its four tiers, and the way to the next.
-  int i=clan_comp.selected;
+  int i=clan_comp.selected;long long value=clan_comp_medal_value(p,i);
+  char desc[256];clan_comp_medal_desc(i,desc,sizeof(desc));
   profile_card_begin("##competition_medal_progress");
   {
     ImVec2 at;igGetCursorScreenPos(&at);float side=52;
     igDummy((ImVec2){side,side});
     if(earned[i])achievement_icon(at,side,earned[i]-1,false);else achievement_medal(at,side,0,true);
     igSameLine(0,14);igBeginGroup();
-    ImVec2 t;igGetCursorScreenPos(&t);ImVec2 nsize=clan_comp_size(LocalizeText(clan_comp_names[i]),1.25f,true);
-    igDummy(nsize);clan_comp_text(igGetWindowDrawList(),t,1.25f,true,clan_comp_ink(),LocalizeText(clan_comp_names[i]));
-    igPushStyleColor_Vec4(ImGuiCol_Text,igGetStyle()->Colors[ImGuiCol_TextDisabled]);igTextWrapped("%s",LocalizeText(clan_comp_desc[i]));igPopStyleColor(1);
+    ImVec2 t;igGetCursorScreenPos(&t);ImVec2 nsize=clan_comp_size(clan_comp_medal_name(i),1.25f,true);
+    igDummy(nsize);clan_comp_text(igGetWindowDrawList(),t,1.25f,true,clan_comp_ink(),clan_comp_medal_name(i));
+    igPushStyleColor_Vec4(ImGuiCol_Text,igGetStyle()->Colors[ImGuiCol_TextDisabled]);igTextWrapped("%s",desc);igPopStyleColor(1);
     igEndGroup();
   }
   igSpacing();
@@ -620,19 +718,19 @@ static void clan_comp_achievements(const clan_comp_player* p){
       ImVec2 c={at.x+step*(j+.5f),ny};bool done=j<earned[i];ImVec4 color=achievement_tier_color(j);
       if(done){ImDrawList_AddCircleFilled(draw,c,9,igColorConvertFloat4ToU32(color),24);clan_comp_check(draw,c,9,0xff16120e);}
       else ImDrawList_AddCircle(draw,c,8,clan_comp_alpha(color,j==earned[i]?.95f:.45f),24,2);
-      const char* name=LocalizeText(clan_comp_tiers[j]);char goal[32];clan_comp_format(clan_comp.goals[i][j],goal,sizeof(goal));
+      const char* name=LocalizeText(clan_comp_tiers[j]);char goal[32];clan_comp_format(clan_comp_medal_goal(i,j),goal,sizeof(goal));
       ImVec2 ts=clan_comp_size(name,.86f,false),gs=clan_comp_size(goal,1,true);
       clan_comp_text(draw,(ImVec2){c.x-ts.x*.5f,ny+16},.86f,false,done||j==earned[i]?igColorConvertFloat4ToU32(color):clan_comp_muted(),name);
       clan_comp_text(draw,(ImVec2){c.x-gs.x*.5f,ny+18+ts.y},1,true,done?clan_comp_ink():clan_comp_muted(),goal);
     }
   }
-  if(earned[i]<4&&clan_comp.goals[i][earned[i]]>0){
-    int next=clan_comp.goals[i][earned[i]];
+  if(earned[i]<4&&clan_comp_medal_goal(i,earned[i])>0){
+    long long next=clan_comp_medal_goal(i,earned[i]);
     ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);float h=font+10;igDummy((ImVec2){room.x,h});
-    clan_comp_bar(at,room.x,h,(float)p->medals[i]/next,achievement_tier_color(earned[i]));
-    char a[24],b[24],value[64];clan_comp_format(p->medals[i],a,sizeof(a));clan_comp_format(next,b,sizeof(b));snprintf(value,sizeof(value),"%s / %s",a,b);
-    ImVec2 size=clan_comp_size(value,.9f,true);
-    clan_comp_text(igGetWindowDrawList(),(ImVec2){at.x+(room.x-size.x)*.5f,at.y+(h-size.y)*.5f},.9f,true,p->medals[i]*2>=next?0xff16120e:clan_comp_ink(),value);
+    clan_comp_bar(at,room.x,h,(float)value/next,achievement_tier_color(earned[i]));
+    char a[28],b[28],text[64];clan_comp_format(value,a,sizeof(a));clan_comp_format(next,b,sizeof(b));snprintf(text,sizeof(text),"%s / %s",a,b);
+    ImVec2 size=clan_comp_size(text,.9f,true);
+    clan_comp_text(igGetWindowDrawList(),(ImVec2){at.x+(room.x-size.x)*.5f,at.y+(h-size.y)*.5f},.9f,true,value*2>=next?0xff16120e:clan_comp_ink(),text);
   }else if(earned[i]==4)centered_heading(LocalizeText("TEXT_CLAN_COMP_DIAMOND"),achievement_tier_color(3));
   profile_card_end();
 }
@@ -644,19 +742,20 @@ static void clan_comp_activity_panel(void){
   if(!clan_comp.moment_count){igSpacing();centered_heading(LocalizeText("TEXT_CLAN_COMP_NO_MOMENTS"),igGetStyle()->Colors[ImGuiCol_TextDisabled]);igSpacing();}
   for(int i=0;i<clan_comp.moment_count;i++){
     const clan_comp_activity* row=&clan_comp.moments[i];
+    if(row->medal==-2)continue; // a member achievement since deleted
     ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);float h=font*2+16,side=h-12;
     igDummy((ImVec2){room.x,h});ImDrawList* draw=igGetWindowDrawList();
     if(i)ImDrawList_AddLine(draw,(ImVec2){at.x,at.y-igGetStyle()->ItemSpacing.y*.5f},(ImVec2){at.x+room.x,at.y-igGetStyle()->ItemSpacing.y*.5f},clan_comp_alpha(igGetStyle()->Colors[ImGuiCol_TextDisabled],.18f),1);
     ImVec2 icon={at.x+2,at.y+6};ImVec2 center={icon.x+side*.5f,icon.y+side*.5f};
     const char* title;char detail[64]="";ImU32 detail_color=clan_comp_muted();
-    bool medal=row->medal>=0&&row->medal<CLAN_COMP_MEDALS&&row->tier>=0&&row->tier<4;
+    bool medal=row->medal>=0&&row->medal<clan_comp_medal_count()&&row->tier>=0&&row->tier<4;
     if(row->weekly){
       ImVec4 gold=achievement_tier_color(2);ImDrawList_AddCircleFilled(draw,center,side*.5f,clan_comp_alpha(gold,.22f),32);
       ImVec2 g=clan_comp_size("",1.1f,false);clan_comp_glyph(draw,(ImVec2){center.x-g.x*.5f,center.y-g.y*.5f},1.1f,igColorConvertFloat4ToU32(gold),0xe99e);
       title=LocalizeText("TEXT_CLAN_COMP_CHAMPION");
     }else if(medal){
       achievement_icon(icon,side,row->tier,false);
-      title=LocalizeText(clan_comp_names[row->medal]);snprintf(detail,sizeof(detail),"%s",LocalizeText(clan_comp_tiers[row->tier]));detail_color=igColorConvertFloat4ToU32(achievement_tier_color(row->tier));
+      title=clan_comp_medal_name(row->medal);snprintf(detail,sizeof(detail),"%s",LocalizeText(clan_comp_tiers[row->tier]));detail_color=igColorConvertFloat4ToU32(achievement_tier_color(row->tier));
     }else{
       ImDrawList_AddCircleFilled(draw,center,side*.5f,clan_comp_alpha(accent,.22f),32);
       ImVec2 g=clan_comp_size("",1.1f,false);clan_comp_glyph(draw,(ImVec2){center.x-g.x*.5f,center.y-g.y*.5f},1.1f,igColorConvertFloat4ToU32(accent),0xe9d9);
@@ -722,6 +821,78 @@ static void clan_claimable_cards(const social_snapshot* d,social_id clan){
   }
 }
 
+// The claimable clan page's Member Cards section (clan_info_modern.inc): the weekly standings button and every
+// tracked player, each opening their card. Fetched apart from the window, kept a minute.
+static struct {
+  char key[16];
+  social_id viewer;
+  int64_t at;
+  bool loaded, failed;
+  int count;
+  clan_comp_player rows[CLAN_COMP_ROWS];
+} clan_cards_list;
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+static social_https_job* clan_cards_job;
+static char clan_cards_job_key[16];
+#endif
+
+static void clan_cards_list_poll(const char* key){
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  social_https_job* job=clan_cards_job;
+  if(job&&InterlockedCompareExchange(&job->done,0,0)){
+    clan_cards_job=NULL;
+    if(!strcmp(clan_cards_job_key,clan_cards_list.key)&&clan_cards_list.viewer==service.session.user_id){
+      clan_cards_list.loaded=true;clan_cards_list.failed=job->status!=200;
+      if(!clan_cards_list.failed){
+        struct mg_str json=mg_str_n(job->response?job->response:"",job->length);
+        clan_cards_list.count=clan_comp_read_list(json,"tracked",clan_cards_list.rows);
+      }
+    }
+    social_https_release(job);
+  }
+#endif
+  if(strcmp(clan_cards_list.key,key)||clan_cards_list.viewer!=service.session.user_id){
+    memset(&clan_cards_list,0,sizeof(clan_cards_list));
+    snprintf(clan_cards_list.key,sizeof(clan_cards_list.key),"%s",key);
+    clan_cards_list.viewer=service.session.user_id;
+  }
+#if defined(_WIN32) || defined(VLITHER_WIN32_API)
+  int64_t now=(int64_t)time(NULL);
+  if(clan_cards_job||now-clan_cards_list.at<60)return;
+  clan_cards_list.at=now;
+  char path[96],url[512];
+  snprintf(path,sizeof(path),"/v1/clan-competition?clan=%s",key);
+  snprintf(clan_cards_job_key,sizeof(clan_cards_job_key),"%s",key);
+  if(social_remote_address(&service,path,url,sizeof(url)))clan_cards_job=social_https_begin(url,service.session.token,NULL);
+  if(!clan_cards_job)clan_cards_list.loaded=clan_cards_list.failed=true;
+#else
+  clan_cards_list.loaded=clan_cards_list.failed=true;
+#endif
+}
+
+static void clan_claimable_member_cards(const social_snapshot* d,unsigned claimable,ImVec4 color){
+  char key[16];snprintf(key,sizeof(key),"c%u",claimable);
+  clan_cards_list_poll(key);
+  igPushTextWrapPos(0);igTextDisabled("%s",LocalizeText("TEXT_CLAN_CARDS_CLAIMABLE_HINT"));igPopTextWrapPos();
+  igSpacing();
+  {char label[128];snprintf(label,sizeof(label),"\xee\xa6\x9e  %s###claimable_cards_weekly",LocalizeText("TEXT_CLAN_COMP_WEEKLY"));
+   ImVec2 room;igGetContentRegionAvail(&room);float w=action_width(label);igSetCursorPosX(igGetCursorPosX()+fmaxf(0,(room.x-w)*.5f));
+   if(igButton(label,(ImVec2){0,0}))clan_comp_open_in(0,key,color,NULL);}
+  igSpacing();
+  igSeparatorText(LocalizeText("TEXT_CLAN_COMP_TRACKED"));
+  if(!clan_cards_list.loaded){igSpacing();centered_heading(LocalizeText("TEXT_LOADING"),igGetStyle()->Colors[ImGuiCol_TextDisabled]);return;}
+  if(clan_cards_list.failed||!clan_cards_list.count){igSpacing();centered_heading(LocalizeText(clan_cards_list.failed?"TEXT_PROFILE_UNAVAILABLE_B0762FB0":"TEXT_CLAN_COMP_NO_MATCHES"),igGetStyle()->Colors[ImGuiCol_TextDisabled]);return;}
+  clan_comp_accent_for=&color;
+  igPushID_Str("claimable_cards");
+  for(int i=0;i<clan_cards_list.count;i++){
+    const clan_comp_player* p=&clan_cards_list.rows[i];
+    const char* detail=p->account?"":LocalizeText("TEXT_CLAN_COMP_CLAIMABLE");
+    if(clan_comp_row(d,p,p->total_rank,p->total,LocalizeText("TEXT_CLAN_COMP_OVERALL"),detail)){clan_comp_open_in(0,key,color,p->key);break;}
+  }
+  igPopID();
+  clan_comp_accent_for=NULL;
+}
+
 static void clan_comp_standings(const social_snapshot* d){
   igSeparatorText(LocalizeText("TEXT_CLAN_COMP_WEEKLY"));
   igPushStyleColor_Vec4(ImGuiCol_Text,igGetStyle()->Colors[ImGuiCol_TextDisabled]);igTextWrapped("%s",LocalizeText("TEXT_CLAN_COMP_TIE"));igPopStyleColor(1);
@@ -737,7 +908,10 @@ static void clan_comp_standings(const social_snapshot* d){
 static void draw_clan_competition(void){
   const social_snapshot* d=social_service_get(&service);
   const social_membership* viewer=social_get_membership(d,clan_comp.team,d->self_id);
-  if(clan_comp_open&&(clan_comp.viewer!=service.session.user_id||!viewer||social_is_suspended(viewer)))clan_comp_open=false;
+  const social_team* team=social_get_team(d,clan_comp.team);
+  // Members, anyone when the clan made its cards public, and anyone at all for a claimable clan.
+  bool allowed=clan_comp.clan[0]||(viewer&&!social_is_suspended(viewer))||(!viewer&&team&&team->public_cards);
+  if(clan_comp_open&&(clan_comp.viewer!=service.session.user_id||!allowed))clan_comp_open=false;
   clan_comp_poll();
   if(!clan_comp_open)return;
   ImGuiViewport* vp=igGetMainViewport();
@@ -753,9 +927,14 @@ static void draw_clan_competition(void){
       igSpacing();center_row(action_width(LocalizeText("TEXT_CLAN_COMP_RETRY")));
       if(igButton(LocalizeLabel("TEXT_CLAN_COMP_RETRY"),(ImVec2){0,0}))clan_comp.loaded=clan_comp.failed=false;
     }else{
-      // Shown now, so the card's New bubble (on Members and on the Weekly standings button) is done with.
-      ui_settings_mark_seen("CLAN_MEMBER_CARD");
-      if(clan_comp.key[0]=='r'&&!clan_comp.player.account)ui_settings_mark_seen("CLAN_CLAIMABLE_MEMBERS");
+      // Shown now, so the New bubble of the way in (Members and the Weekly standings button; a public clan's
+      // visitor; the claimable clan page) is done with.
+      if(clan_comp.clan[0])ui_settings_mark_seen("CLAN_CLAIMABLE_CARDS");
+      else if(!clan_comp.member)ui_settings_mark_seen("CLAN_CARDS_VISIT");
+      else{
+        ui_settings_mark_seen("CLAN_MEMBER_CARD");
+        if(clan_comp.key[0]=='r'&&!clan_comp.player.account)ui_settings_mark_seen("CLAN_CLAIMABLE_MEMBERS");
+      }
       bool back=clan_comp_top_bar(d);
       if(!clan_comp.key[0])clan_comp_standings(d);
       else{
@@ -768,7 +947,7 @@ static void draw_clan_competition(void){
           igEndTabBar();
         }
       }
-      if(back)clan_comp_open_player(clan_comp.team,NULL);
+      if(back)clan_comp_reopen(NULL);
     }
   }
   igEnd();

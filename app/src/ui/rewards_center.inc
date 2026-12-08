@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/ui/rewards_center.inc
+ * Author: Vinc1047
+ * Added:  before 2026-12-01
+ * Last Edited by: Vinc1047 [2026-12-07]
+ *
+ * Notes:
+ *  - Rewards Center overview tiles
+ *  - The inventory mute toggle sits at the header's top right (inventory_mute_button, gifts_ui.inc)
+ */
 // The Rewards Center (2026-11-22, included by social_ui.c after clan_fullscreen.inc): a full-screen window over the
 // whole game window holding the Rewards tabs (Points, Quests, Store, Inventory, VIP). My Profile's Rewards page now
 // shows only a centred "Rewards Center" button that opens it; rewards_open (gifts_ui.inc) opens it straight away.
@@ -52,16 +62,20 @@ static void rewards_center_tile(ImVec2 at,ImVec2 size,ImWchar icon,const char* v
 
 // The header: the title and a line of tiles (quest points, clan points, inventory, VIP) that lead to their tabs.
 static void rewards_center_header(const social_snapshot* d){
+  ImVec2 top,span;igGetCursorScreenPos(&top);igGetContentRegionAvail(&span);
   {ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;
    char icon[5],title[128];emoji_utf8(0xe99f,icon);snprintf(title,sizeof(title),"%s  %s",icon,LocalizeText("TEXT_REWARDS_CENTER"));
    if(bold)igPushFont(bold,bold->LegacySize*1.6f);igTextColored((ImVec4){1,.85f,.35f,1},"%s",title);if(bold)igPopFont();}
+  // The inventory's mute toggle in the top-right corner, level with the title.
+  {ImVec2 after,lo,hi;igGetCursorScreenPos(&after);igGetItemRectMin(&lo);igGetItemRectMax(&hi);float side=fmaxf(hi.y-lo.y,igGetFrameHeight());
+   igSetCursorScreenPos((ImVec2){top.x+span.x-side,lo.y+(hi.y-lo.y-side)*.5f});inventory_mute_button(side);igSetCursorScreenPos(after);}
   igTextDisabled("%s",LocalizeText("TEXT_REWARDS_CENTER_HINT"));
   igSpacing();
   ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
   const float gap=12;int columns=room.x>=760?4:2;float width=(room.x-gap*(columns-1))/columns,height=igGetFontSize()*2.2f+30;
   const social_profile* me=social_get_profile(d,d->self_id);bool vip=me&&me->vip;time_t now=time(NULL);
   char quest[24],clan[24],items[24],vip_left[48];points_text(d->self_points,quest,sizeof(quest));points_text(d->wallet.clan_points,clan,sizeof(clan));
-  int item_count=d->wallet.vip[0]+d->wallet.vip[1]+d->wallet.vip[2]+d->wallet.tag_slot_items;snprintf(items,sizeof(items),"%d",item_count);
+  int item_count=d->wallet.vip[0]+d->wallet.vip[1]+d->wallet.vip[2]+d->wallet.tag_slot_items;for(int k=0;k<7;k++)item_count+=d->wallet.vip_level.passes[k];snprintf(items,sizeof(items),"%d",item_count);
   if(vip&&(d->wallet.vip_permanent||d->wallet.vip_until<=now))snprintf(vip_left,sizeof(vip_left),"\xe2\x88\x9e");
   else if(vip)gift_time_left(d->wallet.vip_until-now,vip_left,sizeof(vip_left));
   else snprintf(vip_left,sizeof(vip_left),"%s",LocalizeText("TEXT_REWARDS_CENTER_NO_VIP"));
