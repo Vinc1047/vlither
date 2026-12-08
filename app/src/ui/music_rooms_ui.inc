@@ -2,7 +2,7 @@
  * File:   app/src/ui/music_rooms_ui.inc
  * Author: Vinc1047
  * Added:  before 2026-12-06
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - included by social_ui.c; reads the music=1 snapshot part, commands go out one at a time (command_job)
@@ -1918,7 +1918,11 @@ static void music_listeners_view(struct mg_str snapshot,const social_snapshot* d
       igSameLine(0,gap);
       if(music_button("TEXT_MUSIC_BAN")) music_command(MUSIC_MODERATE,2,0,id,0,NULL);
       igEndDisabled();
-      igSetCursorScreenPos(next);
+      // ImGui 1.92 asserts (abort) on a bare SetCursorScreenPos at EndChild, so close it with a Dummy.
+      igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing,(ImVec2){igGetStyle()->ItemSpacing.x,4});
+      igSetCursorScreenPos((ImVec2){next.x,next.y-4});
+      igDummy((ImVec2){0,0});
+      igPopStyleVar(1);
     }
     igPopID();
   }

@@ -2,7 +2,7 @@
  * File:   app/src/killcam/killcam.c
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - kill clips, Save That and Full Recording; FPS cap and Save That reach follow the VIP level (vip_rate_cap, save_that_max)
@@ -2288,13 +2288,16 @@ void killcam_settings_button(tenv* env, float width) {
 bool killcam_menu_button(tenv* env, float width) {
   (void)env;
   // It wears the New bubble until a new player has clicked it once.
-  bool unseen = !ui_settings_seen("KILLCAM_MY_CLIPS")||!ui_settings_seen("TEXT_CLIP_BATTLEDOME_TAB")||!ui_settings_seen("TEXT_CLIP_ACK_ALL_NEW");
+  // Later additions keep it on until each is found where it is (the comment ones in a clip's comments).
+  bool later = !ui_settings_seen("TEXT_CLIP_BATTLEDOME_TAB")||!ui_settings_seen("TEXT_CLIP_ACK_ALL_NEW")||
+      !ui_settings_seen("CLIP_COMMENT_REPLY")||!ui_settings_seen("CLIP_COMMENT_REACTIONS")||!ui_settings_seen("CLIP_COMMENT_TRANSLATE");
+  bool unseen = !ui_settings_seen("KILLCAM_MY_CLIPS")||later;
   if (icon_button("##my_clips", ICON_FILM, 0xffffc878, LocalizeText("TEXT_KILLCAM_MY_CLIPS"), width)) {
     scan_saved();
     open_day = 0;
     saved_open = true;
     ui_settings_mark_seen("KILLCAM_MY_CLIPS");
-    unseen = !ui_settings_seen("TEXT_CLIP_BATTLEDOME_TAB")||!ui_settings_seen("TEXT_CLIP_ACK_ALL_NEW");
+    unseen = later;
   }
   if (unseen) {
     ImVec2 low, high;

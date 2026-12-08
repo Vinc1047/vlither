@@ -2,7 +2,7 @@
  * File:   app/src/ui/market_ui.inc
  * Author: Vinc1047
  * Added:  2026-12-04
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - Included by social_ui.c after the inventory and chest helpers.
@@ -161,9 +161,10 @@ static void market_choice_preview(const social_snapshot* d,bool owned){
 }
 
 // A row of segments on a dark track, each as wide as its label. Returns the one clicked, or -1.
-static int market_segments(const char* const* labels,int n,int selected,const int* bubbles){
+static int market_segments(const char* const* labels,int n,int selected,const int* bubbles,bool center){
   float h=igGetFrameHeight(),pad=igGetStyle()->FramePadding.x*2+10,w[8],width=0;
   for(int i=0;i<n&&i<8;i++){ImVec2 s;igCalcTextSize(&s,labels[i],NULL,true,-1);w[i]=s.x+pad+(bubbles&&bubbles[i]>0?12:0);width+=w[i];}
+  if(center)center_row(width);
   ImVec2 at;igGetCursorScreenPos(&at);
   ImDrawList_AddRectFilled(igGetWindowDrawList(),(ImVec2){at.x-2,at.y-2},(ImVec2){at.x+width+2,at.y+h+2},0xff181512,10,0);
   int clicked=-1;
@@ -301,7 +302,7 @@ static void market_post_form(const social_snapshot* d){
    float hours=0;const char* unit=LocalizeLegacyText("hours");
    if(market_ui.auction){ImVec2 s;igCalcTextSize(&s,unit,NULL,false,-1);hours=style->ItemSpacing.x*2+60+s.x+style->ItemSpacing.x;}
    center_row(track+hours);
-   int hit=market_segments(kinds,2,market_ui.auction,NULL);if(hit>=0)market_ui.auction=hit==1;
+   int hit=market_segments(kinds,2,market_ui.auction,NULL,false);if(hit>=0)market_ui.auction=hit==1;
    if(market_ui.auction){igSameLine(0,style->ItemSpacing.x*2);igSetNextItemWidth(60);
      igInputText("##hours",market_ui.hours,sizeof(market_ui.hours),ImGuiInputTextFlags_CharsDecimal,NULL,NULL);
      if(igIsItemHovered(0))igSetTooltip("%s",LocalizeLegacyText("Bidding duration in hours"));
@@ -450,12 +451,23 @@ static void market_details(const social_snapshot* d,const social_market_listing*
 
 static bool market_read_sent(social_id id){for(int i=0;i<32;i++)if(id&&market_ui.read[i]==id)return true;return false;}
 
-// A coloured band across the bottom of a picture: SOLD, BOUGHT.
-static void market_picture_band(ImDrawList* draw,ImVec2 at,float side,const char* text,ImU32 fill){
-  float h=igGetFontSize()*.95f+2;ImVec2 lo={at.x,at.y+side-h},hi={at.x+side,at.y+side};
-  ImDrawList_AddRectFilled(draw,lo,hi,fill,6,ImDrawFlags_RoundCornersBottom);
-  float size=igGetFontSize()*.8f;ImVec2 ts;ImFont_CalcTextSizeA(&ts,igGetFont(),size,FLT_MAX,0,text,NULL,NULL);
-  ImDrawList_AddText_FontPtr(draw,igGetFont(),size,(ImVec2){lo.x+(side-ts.x)*.5f,lo.y+(h-ts.y)*.5f},0xffffffff,text,NULL,0,NULL);
+// An inked rubber stamp, tilted, centred on c: SOLD, BOUGHT. Drawn straight, then its vertices are rotated.
+static void market_stamp(ImDrawList* draw,ImVec2 c,const char* text,ImU32 ink){
+  ImFont* font=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;
+  if(!font)font=igGetFont();
+  float size=igGetFontSize()*1.25f;ImVec2 ts;ImFont_CalcTextSizeA(&ts,font,size,FLT_MAX,0,text,NULL,NULL);
+  float px=size*.55f,py=size*.22f;
+  ImVec2 lo={c.x-ts.x*.5f-px,c.y-ts.y*.5f-py},hi={c.x+ts.x*.5f+px,c.y+ts.y*.5f+py};
+  int first=draw->VtxBuffer.Size;
+  ImDrawList_AddRectFilled(draw,lo,hi,(ink&0x00ffffff)|0x18000000,5,0);
+  ImDrawList_AddRect(draw,lo,hi,ink,5,0,2.5f);
+  ImDrawList_AddRect(draw,(ImVec2){lo.x+4,lo.y+4},(ImVec2){hi.x-4,hi.y-4},ink,3,0,1);
+  ImDrawList_AddText_FontPtr(draw,font,size,(ImVec2){c.x-ts.x*.5f,c.y-ts.y*.5f},ink,text,NULL,0,NULL);
+  float a=-.2f,cs=cosf(a),sn=sinf(a); // about -11 degrees
+  for(int i=first;i<draw->VtxBuffer.Size;i++){
+    ImVec2* v=&draw->VtxBuffer.Data[i].pos;float x=v->x-c.x,y=v->y-c.y;
+    v->x=c.x+x*cs-y*sn;v->y=c.y+x*sn+y*cs;
+  }
 }
 
 // A notification. Not read yet: blue and marked New until clicked. A finished trade: green, with what was sold or
@@ -471,8 +483,6 @@ static void market_event_row(const social_snapshot* d,const social_market_event*
   ImVec2 win,size;igGetWindowPos(&win);igGetWindowSize(&size);ImDrawList* draw=igGetWindowDrawList();
   float side=48;ImVec2 at;igGetCursorScreenPos(&at);igDummy((ImVec2){side,side});
   market_asset_picture(d,draw,at,side,e->give.kind);
-  if(e->sold)market_picture_band(draw,at,side,LocalizeLegacyText("SOLD"),0xe0309a3c);
-  else if(e->bought)market_picture_band(draw,at,side,LocalizeLegacyText("BOUGHT"),0xe0c07a2a);
   igSameLine(0,10);igBeginGroup();
   {ImFont* bold=social_env?social_env->usr->imgui_data.regular_font_bold[social_env->usr->usrs.ui_font_size]:NULL;if(bold)igPushFont(bold,bold->LegacySize);
    if(e->sold)igTextColored((ImVec4){.45f,1,.55f,1},"%s",LocalizeLegacyText("Item sold"));
@@ -507,6 +517,8 @@ static void market_event_row(const social_snapshot* d,const social_market_event*
     }
   }
   if(e->withdraw){const char* labels[1]={"Withdraw offer"};if(market_button_row(labels,NULL,NULL,1)==0)market_send(SOCIAL_MARKET_WITHDRAW,e->id,0,0,0,NULL);}
+  if(done)market_stamp(draw,(ImVec2){win.x+size.x-(fresh?150:110),win.y+size.y*.5f},
+    LocalizeLegacyText(e->sold?"SOLD":"BOUGHT"),e->sold?0xd84a3ad8:0xd8e0a040);
   // New: a pill in the corner; any click on the card marks it read.
   bool clicked=false;
   if(fresh){
@@ -541,7 +553,7 @@ static void market_content(const social_snapshot* d){
   ui_social_begin_child("market_content",(ImVec2){0,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AlwaysUseWindowPadding,0);
   const char* names[4]={LocalizeLegacyText("Browse"),LocalizeLegacyText("My listings"),LocalizeLegacyText("Starred"),LocalizeLegacyText("Notifications")};
   int bubbles[4]={0,0,0,m->unread};
-  int hit=market_segments(names,4,market_ui.tab,bubbles);
+  int hit=market_segments(names,4,market_ui.tab,bubbles,true);
   if(hit>=0&&hit!=market_ui.tab){market_ui.tab=hit;market_ui.page=0;market_ui.action=0;market_ui.pick=0;}
   market_request(market_ui.tab+1,market_ui.page);
   if(!m->ready||m->tab!=market_ui.tab||m->page!=market_ui.page){

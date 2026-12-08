@@ -2,7 +2,7 @@
  * File:   app/src/social/remote_social_service.c
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - talks to the backend: commands, snapshots, JSON parsing; send new fields only when used (old backends)
@@ -765,12 +765,13 @@ static bool parse_snapshot(social_service* s,struct mg_str json,int64_t interact
     mg_json_get_num(quests,"$.allBonus",&q->all_bonus);mg_json_get_num(quests,"$.streakBonus",&q->streak_bonus);q->day_ends=(time_t)mg_json_get_long(quests,"$.dayEnds",0);q->week_ends=(time_t)mg_json_get_long(quests,"$.weekEnds",0);
     q->day_points=(int)mg_json_get_long(quests,"$.dayPoints",0);q->all_points=(int)mg_json_get_long(quests,"$.allPoints",0);mg_json_get_num(quests,"$.achScales",&q->ach_scales);
     for(int t=0;t<4;t++){char path[24];snprintf(path,sizeof(path),"$.achTiers[%d]",t);mg_json_get_num(quests,path,&q->ach_tiers[t]);}
-    for(size_t k=0;k<SOCIAL_QUEST_CHESTS;k++){char path[32];snprintf(path,sizeof(path),"$.dayChests[%zu]",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
-      social_quest_chest* c=&q->chests[q->chest_count++];*c=(social_quest_chest){.points=(int)mg_json_get_long(e,"$.points",0),.scales=(int)mg_json_get_long(e,"$.scales",0),.chest=(int)mg_json_get_long(e,"$.chest",0),.kind=(int)mg_json_get_long(e,"$.kind",0)};mg_json_get_bool(e,"$.claimed",&c->claimed);}
+    q->week_points=(int)mg_json_get_long(quests,"$.weekPoints",0);
+    for(int w=0;w<2;w++)for(size_t k=0;k<SOCIAL_QUEST_CHESTS;k++){char path[32];snprintf(path,sizeof(path),w?"$.weekChests[%zu]":"$.dayChests[%zu]",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
+      social_quest_chest* c=w?&q->week_chests[q->week_chest_count++]:&q->chests[q->chest_count++];*c=(social_quest_chest){.points=(int)mg_json_get_long(e,"$.points",0),.scales=(int)mg_json_get_long(e,"$.scales",0),.chest=(int)mg_json_get_long(e,"$.chest",0),.kind=(int)mg_json_get_long(e,"$.kind",0)};mg_json_get_bool(e,"$.claimed",&c->claimed);}
     for(int list=0;list<2;list++){social_quest* out=list?q->weekly:q->daily;size_t* count=list?&q->weekly_count:&q->daily_count;size_t most=list?SOCIAL_WEEKLY_KINDS:SOCIAL_DAILY_QUESTS;
       for(size_t k=0;k<most;k++){char path[40];snprintf(path,sizeof(path),"$.%s[%zu]",list?"weekly":"daily",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
         social_quest* x=&out[(*count)++];x->kind=(int)mg_json_get_long(e,"$.kind",0);x->progress=(int)mg_json_get_long(e,"$.progress",0);x->target=(int)mg_json_get_long(e,"$.target",1);mg_json_get_num(e,"$.points",&x->points);mg_json_get_bool(e,"$.done",&x->done);
-        x->day=(int)mg_json_get_long(e,"$.day",0);mg_json_get_bool(e,"$.claim",&x->claim);mg_json_get_bool(e,"$.claimed",&x->claimed);mg_json_get_bool(e,"$.fixed",&x->fixed);}}
+        x->day=(int)mg_json_get_long(e,"$.day",0);x->week=(int)mg_json_get_long(e,"$.week",0);mg_json_get_bool(e,"$.claim",&x->claim);mg_json_get_bool(e,"$.claimed",&x->claimed);mg_json_get_bool(e,"$.fixed",&x->fixed);}}
     for(size_t k=0;k<SOCIAL_MILESTONE_KINDS;k++){char path[40];snprintf(path,sizeof(path),"$.milestones[%zu]",k);struct mg_str e=mg_json_get_tok(quests,path);if(!e.len)break;
       social_milestone_quest* m=&q->milestones[q->milestone_count++];m->kind=(int)mg_json_get_long(e,"$.kind",0);m->tier=(int)mg_json_get_long(e,"$.tier",0);{double v=0;mg_json_get_num(e,"$.value",&v);m->value=(long long)v;}
       for(int t=0;t<4;t++){char sub[24];snprintf(sub,sizeof(sub),"$.targets[%d]",t);struct mg_str target=mg_json_get_tok(e,sub);if(!target.len)break;double v=0;mg_json_get_num(e,sub,&v);m->targets[t]=(long long)v;snprintf(sub,sizeof(sub),"$.points[%d]",t);m->points[t]=(int)mg_json_get_long(e,sub,0);m->tiers=t+1;}}

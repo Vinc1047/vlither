@@ -2,7 +2,7 @@
  * File:   app/src/ui/social_ui.c
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - Vlither Social window; VIP diamonds per level (draw_vip_gem) and SVIP name colours in chats
@@ -4885,22 +4885,25 @@ void ui_social_comment(unsigned author,const char* name,const char* text,const s
 // input holds SOCIAL_TEXT bytes. 1 when the text is to be sent (input then holds it with its clan emojis as
 // <:name:id>), 2 when a GIF was picked (gif: its "<gif>…</gif>" message), 3 when a sticker was (*sticker: its id).
 // sticker_key: the New bubble of the sticker button, added later to that section (registered in settings.c).
-static int social_comment_compose(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled,bool media,const char* hint,const char* send_label){
-  static mention_picker_state picker;
+static int social_comment_compose(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled,bool media,const char* hint,const char* send_label,bool focus){
+  // Two slots: a section's comment field and its reply field show at once.
+  static mention_picker_state pickers[2];static int picker_frame[2];
   igPushID_Str(id);
-  ImGuiID key=igGetID_Str("##composer");if(picker.id!=key){memset(&picker,0,sizeof(picker));picker.id=key;}
+  ImGuiID key=igGetID_Str("##composer");int slot=pickers[0].id==key?0:pickers[1].id==key?1:picker_frame[0]<=picker_frame[1]?0:1;
+  mention_picker_state* p=&pickers[slot];picker_frame[slot]=igGetFrameCount();
+  if(p->id!=key){memset(p,0,sizeof(*p));p->id=key;}
   bool emoji=emoji_category_count()>0;int result=0;
   igBeginDisabled(!enabled);
   ImVec2 room;igGetContentRegionAvail(&room);
   float picker_side=fminf(igGetFrameHeight()*ui_social_button_scale(),fmaxf(igGetFrameHeight(),room.x*.25f));
   igSetNextItemWidth(-90-(emoji?picker_side+igGetStyle()->ItemSpacing.x:0));
-  if(picker.insert[0])igSetKeyboardFocusHere(0);
-  bool send=igInputTextWithHint("##comment",LocalizeText(hint),input,SOCIAL_TEXT,ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_CallbackAlways|ImGuiInputTextFlags_CallbackHistory|ImGuiInputTextFlags_CallbackCompletion,mention_input_callback,&picker);
+  if(p->insert[0]||focus)igSetKeyboardFocusHere(0);
+  bool send=igInputTextWithHint("##comment",LocalizeText(hint),input,SOCIAL_TEXT,ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_CallbackAlways|ImGuiInputTextFlags_CallbackHistory|ImGuiInputTextFlags_CallbackCompletion,mention_input_callback,p);
   bool active=igIsItemActive();ImVec2 low,high;igGetItemRectMin(&low);igGetItemRectMax(&high);
-  if(send&&picker.valid&&picker.ready&&picker.count&&!picker.dismissed){mention_choose(&picker,social_service_get(&service));send=false;}
+  if(send&&p->valid&&p->ready&&p->count&&!p->dismissed){mention_choose(p,social_service_get(&service));send=false;}
   // The chat picker: emojis, GIFs and (when the section takes them) stickers, one window as in the chats.
   if(emoji){igSameLine(0,-1);char gif[SOCIAL_TEXT];social_id picked=0;
-    int got=chat_picker(social_service_get(&service),input,&picker,media,SOCIAL_GLOBAL,0,0,!enabled,&picked,sticker_key,gif,sizeof(gif),picker_side);
+    int got=chat_picker(social_service_get(&service),input,p,media,SOCIAL_GLOBAL,0,0,!enabled,&picked,sticker_key,gif,sizeof(gif),picker_side);
     if(got==CHAT_PICKED_GIF&&enabled&&snprintf(gif_text,gif_size,"<gif>%s</gif>",gif)<(int)gif_size)result=2;
     else if(got==CHAT_PICKED_STICKER&&sticker&&picked&&enabled){*sticker=(unsigned)picked;result=3;}}
   igSameLine(0,-1);
@@ -4908,14 +4911,92 @@ static int social_comment_compose(const char* id,char* input,char* gif_text,size
   send|=igButton(LocalizeLabel(send_label),(ImVec2){80,0});
   igPopStyleColor(2);
   igEndDisabled();
-  if(enabled)draw_mention_picker(&picker,social_service_get(&service),low,high,active);
+  if(enabled)draw_mention_picker(p,social_service_get(&service),low,high,active);
   if(send&&input[0]&&enabled&&!result){const social_snapshot* d=social_service_get(&service);if(d){char out[SOCIAL_TEXT];snprintf(out,sizeof(out),"%s",clan_emoji_send_text(d,input));snprintf(input,SOCIAL_TEXT,"%s",out);}result=1;}
-  if(!input[0]){picker.valid=false;picker.ready=false;}
+  if(!input[0]){p->valid=false;p->ready=false;}
   igPopID();
   return result;
 }
 int ui_social_comment_composer(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled){
-  return social_comment_compose(id,input,gif_text,gif_size,sticker,sticker_key,enabled,true,"TEXT_CLIP_COMMENT_HINT","TEXT_CLIP_COMMENT_SEND");
+  return social_comment_compose(id,input,gif_text,gif_size,sticker,sticker_key,enabled,true,"TEXT_CLIP_COMMENT_HINT","TEXT_CLIP_COMMENT_SEND",false);
+}
+int ui_social_comment_reply_composer(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled,bool focus){
+  return social_comment_compose(id,input,gif_text,gif_size,sticker,sticker_key,enabled,true,"TEXT_CLIP_REPLY_HINT","TEXT_CLIP_REPLY_SEND",focus);
+}
+// Comment reactions, translation and the hover row (2026-12-08). A comment is drawn through a social_message copy so
+// the chats' reaction chips, picker and translation lines work on it as they are. Its translation goes by id with the
+// top bit set, so it never meets a chat message's.
+#define COMMENT_REACT_KEY (UINT64_C(1)<<62)
+static social_message comment_selected;
+static ui_comment_react_fn comment_react;
+static social_id comment_translation_id(unsigned id){return (social_id)id|0x80000000u;}
+void ui_social_comment_reactions_read(const char* item,size_t length,ui_comment_reactions* out){
+  memset(out,0,sizeof(*out));
+  struct mg_str list=mg_json_get_tok(mg_str_n(item,length),"$.reactions"),e;
+  for(size_t at=0;out->count<sizeof(out->list)/sizeof(out->list[0])&&(at=mg_json_next(list,at,NULL,&e))>0;){
+    __typeof__(out->list[0])* r=&out->list[out->count];double v=0;
+    char* s=mg_json_get_str(e,"$.emoji");if(!s)continue;snprintf(r->emoji,sizeof(r->emoji),"%s",s);mg_free(s);
+    if(mg_json_get_num(e,"$.count",&v))r->count=(unsigned)v;mg_json_get_bool(e,"$.mine",&r->mine);
+    for(unsigned k=0;k<3;k++){char path[16];snprintf(path,sizeof(path),"$.users[%u]",k);v=0;if(!mg_json_get_num(e,path,&v))break;r->users[r->user_count++]=(unsigned)v;}
+    out->count++;}
+}
+static bool comment_translatable(const ui_comment_info* c){char gif[SOCIAL_TEXT];return c->text&&c->text[0]&&!c->sticker&&!gif_message_address(c->text,gif,sizeof(gif));}
+static bool comment_foreign(const ui_comment_info* c){if(!c->lang||!c->lang[0]||c->author==ui_social_self_id()||!comment_translatable(c))return false;char own[8];translate_own_language(own,sizeof(own));return strcmp(own,c->lang)!=0;}
+static social_message* comment_message(const ui_comment_info* c){
+  static social_message m;memset(&m,0,sizeof(m));
+  m.id=c->id;m.sender_id=c->author;m.sticker=c->sticker;m.channel=SOCIAL_GLOBAL;
+  snprintf(m.text,sizeof(m.text),"%s",c->text?c->text:"");if(c->lang)snprintf(m.lang,sizeof(m.lang),"%s",c->lang);
+  if(c->reactions)for(unsigned i=0;i<c->reactions->count&&i<SOCIAL_REACTIONS;i++){
+    snprintf(m.reactions[i].emoji,sizeof(m.reactions[i].emoji),"%s",c->reactions->list[i].emoji);m.reactions[i].count=c->reactions->list[i].count;m.reactions[i].mine=c->reactions->list[i].mine;
+    m.reactions[i].user_count=c->reactions->list[i].user_count;for(unsigned k=0;k<m.reactions[i].user_count;k++)m.reactions[i].users[k]=c->reactions->list[i].users[k];m.reaction_count++;}
+  // The picker reads the comment it was opened on from here.
+  if(react_key==COMMENT_REACT_KEY&&react_target==m.id)comment_selected=m;
+  return &m;
+}
+static void comment_react_send(const social_message* m,const char* emoji){
+  if(!comment_react)return;
+  bool mine=false,there=false;for(size_t i=0;i<m->reaction_count;i++)if(!strcmp(m->reactions[i].emoji,emoji)){there=true;mine=m->reactions[i].mine;}
+  if(!mine&&!there&&m->reaction_count>=SOCIAL_REACTIONS)return;
+  comment_react(m->id,emoji,mine);
+  if(!mine){react_recent_add(emoji);if(!strncmp(emoji,"<:",2))ui_settings_mark_seen("REACTION_CLAN_EMOJIS");}
+}
+void ui_social_comment_footer(const ui_comment_info* c,bool can_react,float width,ui_comment_react_fn react){
+  const social_snapshot* d=social_service_get(&service);if(!d)return;
+  comment_react=react;
+  social_message* m=comment_message(c);
+  if(comment_translatable(c)){m->id=comment_translation_id(c->id);translation_lines(d,m,width);m->id=c->id;}
+  reaction_chips(d,m,COMMENT_REACT_KEY,can_react,width,comment_react_send);
+}
+float ui_social_comment_actions_width(bool can_react,bool can_reply){return (can_reply?22.f:0)+(can_react?22.f:0)+28.f;}
+bool ui_social_comment_actions(const ui_comment_info* c,float right,float y,bool show,bool discover,bool can_react,bool can_reply,ui_comment_react_fn react){
+  const social_snapshot* d=social_service_get(&service);if(!d)return false;
+  comment_react=react;
+  float h=igGetFrameHeight(),x=right,bubble_y=y+2;bool replied=false;
+  // The New bubbles one at a time, on the comment that discovers them: Reply, then reactions, then translate.
+  const char* bubble=!discover?NULL:can_reply&&!ui_settings_seen("CLIP_COMMENT_REPLY")?"CLIP_COMMENT_REPLY":can_react&&!ui_settings_seen("CLIP_COMMENT_REACTIONS")?"CLIP_COMMENT_REACTIONS":comment_translatable(c)&&!ui_settings_seen("CLIP_COMMENT_TRANSLATE")?"CLIP_COMMENT_TRANSLATE":NULL;
+  bool picking=react_key==COMMENT_REACT_KEY&&react_target==c->id&&igIsPopupOpen_Str("##reaction_picker",ImGuiPopupFlags_AnyPopupId);
+  if(can_reply){x-=22;
+    if(show||bubble){igSetCursorScreenPos((ImVec2){x,y});
+      if(igInvisibleButton("##comment_reply",(ImVec2){20,h},0)){replied=true;ui_settings_mark_seen("CLIP_COMMENT_REPLY");}
+      bool hot=igIsItemHovered(0);if(hot)igSetTooltip("%s",LocalizeText("TEXT_CLIP_REPLY_TOOLTIP"));float icon=fminf(14,h);
+      draw_reply_arrow(igGetWindowDrawList(),(ImVec2){x+10-icon*.5f,y+(h-icon)*.5f},icon,hot?0xffffffff:0xffbbbbbb);
+      if(bubble&&!strcmp(bubble,"CLIP_COMMENT_REPLY"))ui_settings_new_bubble_for(x-ui_settings_new_bubble_width()-2,bubble_y,h-4,bubble);}}
+  if(can_react){x-=22;
+    if(show||picking||bubble){igSetCursorScreenPos((ImVec2){x,y});
+      bool open=igInvisibleButton("##comment_react",(ImVec2){20,h},0),hot=igIsItemHovered(0);if(hot)igSetTooltip("%s",LocalizeText("TEXT_REACTION_ADD"));
+      float icon=fminf(16,h);draw_add_reaction(igGetWindowDrawList(),(ImVec2){x+10-icon*.5f,y+(h-icon)*.5f},icon,hot?0xffffffff:0xffbbbbbb,igGetColorU32_Col(ImGuiCol_WindowBg,1));
+      if(open){react_target=c->id;react_key=COMMENT_REACT_KEY;react_open=true;react_pos=(ImVec2){x+20,y+h};comment_message(c);ui_settings_mark_seen("CLIP_COMMENT_REACTIONS");}
+      if(bubble&&!strcmp(bubble,"CLIP_COMMENT_REACTIONS"))ui_settings_new_bubble_for(x-ui_settings_new_bubble_width()-2,bubble_y,h-4,bubble);}}
+  if(comment_translatable(c)){x-=28;
+    social_id tid=comment_translation_id(c->id);chat_translation* t=translation_of(tid,c->text);bool foreign=comment_foreign(c),showing=t&&t->shown;
+    if(show||foreign||showing||bubble){igSetCursorScreenPos((ImVec2){x,y});
+      if(translate_icon_button(26,h,foreign,showing,c->lang?c->lang:"")){translate_toggle(tid,c->text,c->lang?c->lang:"");ui_settings_mark_seen("CLIP_COMMENT_TRANSLATE");}
+      if(bubble&&!strcmp(bubble,"CLIP_COMMENT_TRANSLATE"))ui_settings_new_bubble_for(x-ui_settings_new_bubble_width()-2,bubble_y,h-4,bubble);}}
+  return replied;
+}
+void ui_social_comment_picker(void){
+  const social_snapshot* d=social_service_get(&service);
+  if(d&&react_key==COMMENT_REACT_KEY&&comment_selected.id==react_target)reaction_picker(d,COMMENT_REACT_KEY,&comment_selected,comment_react_send);
 }
 unsigned ui_social_active_clan(void){const social_snapshot* d=social_service_get(&service);const social_profile* p=d&&d->available?social_get_profile(d,d->self_id):NULL;return p?(unsigned)p->active_team_id:0;}
 // The player's activated clan (a membership that is not suspended): its tag and name.
@@ -7535,6 +7616,49 @@ static ImU32 observer_entry_color(const social_snapshot* d,size_t i){return obse
 static int observer_list_of(const social_snapshot* d,size_t i){return d->observers[i].squad?4:d->observers[i].ai_v2?3:d->observers[i].test?2:d->observers[i].ai?1:0;}
 static void streamer_radar_minimap_marker(tenv* env);static void streamer_radar_screen_arrow(tenv* env);static void party_radar_relay(tenv* env);static void party_radar_marker(tenv* env);
 #include "party_invites_ui.inc"
+// The red X's question. Opened outside the party list: that window is brought to the front every frame, so a popup of
+// its own was drawn under it and could not be clicked.
+static bool party_close_ask;static int party_close_frame=-10;
+static bool party_close_showing(void){return party_close_frame>=igGetFrameCount()-1;}
+static void party_close_confirm(const social_snapshot* d){
+  const social_party* party=user_party(d,d->self_id);
+  if(party_close_ask){party_close_ask=false;if(party)igOpenPopup_Str("##party_close_modal",0);}
+  // Drawn at half size (user, 2026-12-08): font, icon, gaps and buttons all follow em.
+  const float scale=.5f;bool host=party&&party->host==d->self_id;float em=igGetFontSize()*scale;
+  ImGuiViewport* viewport=igGetMainViewport();
+  igSetNextWindowPos((ImVec2){viewport->Pos.x+viewport->Size.x*.5f,viewport->Pos.y+viewport->Size.y*.5f},ImGuiCond_Always,(ImVec2){.5f,.5f});
+  igSetNextWindowSize((ImVec2){em*19,0},ImGuiCond_Always);
+  igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding,ui_social_window_padding((ImVec2){18*scale,16*scale}));igPushStyleVar_Float(ImGuiStyleVar_WindowRounding,10*scale);igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize,1);
+  igPushStyleColor_Vec4(ImGuiCol_PopupBg,(ImVec4){.07f,.09f,.14f,.97f});igPushStyleColor_Vec4(ImGuiCol_Border,(ImVec4){.9f,.32f,.34f,.5f});
+  bool open=igBeginPopupModal("##party_close_modal",NULL,ImGuiWindowFlags_NoTitleBar|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_AlwaysAutoResize);
+  igPopStyleColor(2);igPopStyleVar(3);
+  if(!open)return;
+  party_close_frame=igGetFrameCount();
+  // The party may be gone meanwhile (the host ended it).
+  if(!party){igCloseCurrentPopup();igEndPopup();return;}
+  igPushFont(igGetFont(),em);ImVec2 spacing=igGetStyle()->ItemSpacing;igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing,(ImVec2){spacing.x*scale,spacing.y*scale});
+  ImVec2 frame_padding=igGetStyle()->FramePadding;igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,(ImVec2){frame_padding.x*scale,frame_padding.y*scale});
+  ImDrawList* draw=igGetWindowDrawList();ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
+  float r=em*1.35f;ImVec2 center={at.x+room.x*.5f,at.y+r};
+  ImDrawList_AddCircleFilled(draw,center,r,0x403a3ae6,32);ImDrawList_AddCircle(draw,center,r,0xb05a5aff,32,1.5f*scale);
+  const char* glyph="\uea0c";float glyph_size=em*1.25f;ImVec2 g;igCalcTextSize(&g,glyph,NULL,false,-1);g.x*=glyph_size/em;g.y*=glyph_size/em;
+  ImDrawList_AddText_FontPtr(draw,igGetFont(),glyph_size,(ImVec2){center.x-g.x*.5f,center.y-g.y*.5f},0xff7a7aff,glyph,NULL,0,NULL);
+  igDummy((ImVec2){room.x,2*r+em*.6f});
+  centered_heading(LocalizeText(host?"TEXT_PARTY_DISBAND_CONFIRM":"TEXT_PARTY_LEAVE_CONFIRM"),(ImVec4){.95f,.96f,1,1});
+  igDummy((ImVec2){0,em*.15f});
+  centered_verification_text(LocalizeText(host?"TEXT_PARTY_DISBAND_NOTE":"TEXT_PARTY_LEAVE_NOTE"),(ImVec4){.62f,.66f,.74f,1});
+  igDummy((ImVec2){0,em*.6f});
+  float gap=igGetStyle()->ItemSpacing.x;igGetContentRegionAvail(&room);ImVec2 button={(room.x-gap)*.5f,igGetFrameHeight()*1.3f};
+  igPushStyleVar_Float(ImGuiStyleVar_FrameRounding,7*scale);igPushStyleVar_Float(ImGuiStyleVar_FrameBorderSize,0);
+  igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.17f,.2f,.27f,1});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){.23f,.27f,.36f,1});igPushStyleColor_Vec4(ImGuiCol_ButtonActive,(ImVec4){.14f,.16f,.22f,1});
+  bool cancel=igButton(LocalizeLabel("TEXT_CANCEL_19766ED6"),button);igPopStyleColor(3);
+  igSameLine(0,gap);
+  igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.74f,.17f,.2f,1});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){.88f,.24f,.27f,1});igPushStyleColor_Vec4(ImGuiCol_ButtonActive,(ImVec4){.6f,.12f,.15f,1});igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){1,1,1,1});
+  bool yes=igButton(LocalizeLabel(host?"TEXT_PARTY_DISBAND_YES":"TEXT_PARTY_LEAVE_YES"),button);igPopStyleColor(4);igPopStyleVar(4);igPopFont();
+  if(yes){run((social_command){.action=host?SOCIAL_DISBAND_PARTY:SOCIAL_LEAVE_PARTY});igCloseCurrentPopup();}
+  else if(cancel||igIsKeyPressed_Bool(ImGuiKey_Escape,false))igCloseCurrentPopup();
+  igEndPopup();
+}
 // One roster under the Top 10: the active clanmates (party NULL) or the player's party. apart: the party list in its
 // own window (ui_social_party_list), laid out from that window's left edge.
 static void draw_roster_list(tenv* env,const social_party* party,float leaderboard_left,bool apart){
@@ -7568,14 +7692,9 @@ static void draw_roster_list(tenv* env,const social_party* party,float leaderboa
         if(icon_button("##party_cog",0xe994,control)){party_window_open=!party_window_open;if(party_window_open)ui_settings_mark_seen(PARTY_BUBBLE_KEY);}if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_PARTY_SETTINGS_TIP"));
         igSameLine(0,4);igPushStyleColor_Vec4(ImGuiCol_Button,(ImVec4){.55f,.12f,.14f,.85f});igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,(ImVec4){.75f,.16f,.18f,1});igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){1,.82f,.82f,1});
         bool close=igButton(party->host==d->self_id?"X##party_disband":"X##party_leave",(ImVec2){control,control});igPopStyleColor(3);if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText(action_key));
-        // Asked first (user, 2026-11-23): a click by mistake would end the party for everyone.
-        if(close)igOpenPopup_Str("##party_close_confirm",0);
-        if(igBeginPopup("##party_close_confirm",0)){bool host=party->host==d->self_id;
-          igTextUnformatted(LocalizeText(host?"TEXT_PARTY_DISBAND_CONFIRM":"TEXT_PARTY_LEAVE_CONFIRM"),NULL);igDummy((ImVec2){0,2});
-          const char* yes=LocalizeLabel(host?"TEXT_PARTY_DISBAND_YES":"TEXT_PARTY_LEAVE_YES");const char* no=LocalizeLabel("TEXT_CANCEL_19766ED6");center_row(action_width(yes)+action_width(no)+igGetStyle()->ItemSpacing.x);
-          if(colored_action(yes,false)){run((social_command){.action=host?SOCIAL_DISBAND_PARTY:SOCIAL_LEAVE_PARTY});igCloseCurrentPopup();}
-          igSameLine(0,-1);if(igButton(no,(ImVec2){0,0}))igCloseCurrentPopup();
-          igEndPopup();}}ImVec2 heading_min,heading_max;igGetItemRectMin(&heading_min);igGetItemRectMax(&heading_max);ImVec2 win_pos;igGetWindowPos(&win_pos);ImDrawList_AddLine(igGetWindowDrawList(),(ImVec2){win_pos.x+body_left,heading_max.y},(ImVec2){win_pos.x+body_left+body_width,heading_max.y},0xff999999,1);igSetCursorPosX(left);
+        // Asked first (user, 2026-11-23): a click by mistake would end the party for everyone. The question is its own
+        // modal (party_close_confirm), a popup of this list sat behind it.
+        if(close)party_close_ask=true;}ImVec2 heading_min,heading_max;igGetItemRectMin(&heading_min);igGetItemRectMax(&heading_max);ImVec2 win_pos;igGetWindowPos(&win_pos);ImDrawList_AddLine(igGetWindowDrawList(),(ImVec2){win_pos.x+body_left,heading_max.y},(ImVec2){win_pos.x+body_left+body_width,heading_max.y},0xff999999,1);igSetCursorPosX(left);
       if(party){// Under the heading: whom the host's Streamer Radar follows (a click opens the stream), and for a player whose
         // online status is private, that only the party sees their server.
         const social_party* followed=party_radar_of(d);
@@ -7630,9 +7749,9 @@ void ui_social_party_list(tenv* env,float bottom){
   // Its cogwheel and red X take clicks in a game too (2026-11-23: it sat behind the game's full-screen window, which
   // took them): kept in front of it every frame, never taking the keyboard.
   if(igBegin("##party_list",NULL,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoFocusOnAppearing|ImGuiWindowFlags_NoNav|(party_list_faded?ImGuiWindowFlags_NoInputs:0))){
-    igBringWindowToDisplayFront(igGetCurrentWindow());
+    if(!party_close_showing())igBringWindowToDisplayFront(igGetCurrentWindow());
     if(igIsWindowHovered(ImGuiHoveredFlags_ChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByPopup))party_list_hover_frame=igGetFrameCount(); // a click there is no boost
-    if(!party_list_faded&&(igIsWindowHovered(ImGuiHoveredFlags_ChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByPopup|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)||igIsPopupOpen_Str("##party_close_confirm",0)))party_list_activity=now;
+    if(!party_list_faded&&(igIsWindowHovered(ImGuiHoveredFlags_ChildWindows|ImGuiHoveredFlags_AllowWhenBlockedByPopup|ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)||party_close_showing()))party_list_activity=now;
     hud_scale scale=game_layout_active()->scale[HUD_PARTY];
     float sx=game_layout_scale(scale.x),sy=game_layout_scale(scale.y);
     ImFont* font=env->usr->imgui_data.mono_font[env->usr->usrs.lb_font_size];if(!font)font=igGetFont();igPushFont(font,fmaxf(4,font->LegacySize*.85f*sy));
@@ -7643,6 +7762,7 @@ void ui_social_party_list(tenv* env,float bottom){
     ImVec2 pos,size;igGetWindowPos(&pos);igGetWindowSize(&size);party_size=size;party_list_min=pos;party_list_max=(ImVec2){pos.x+size.x,pos.y+size.y};
     ImDrawList_AddRect(igGetWindowDrawList(),(ImVec2){pos.x+1,pos.y+1},(ImVec2){pos.x+size.x-1,pos.y+size.y-1},igColorConvertFloat4ToU32((ImVec4){1,1,1,.8f*alpha}),6,0,1.5f);
   }igEnd();igPopStyleColor(1);igPopStyleVar(4);
+  party_close_confirm(d);
 }
 void ui_social_clan_overlay(tenv* env,bool minimap) {
   const social_snapshot* d=social_service_get(&service);
@@ -7692,7 +7812,9 @@ void ui_social_clan_overlay(tenv* env,bool minimap) {
     // The party list's own window sits here too (ui_social_party_list), centred on the Top 10.
     {ImVec2 at,pos,window;igGetCursorScreenPos(&at);igGetWindowPos(&pos);igGetWindowSize(&window);
       party_anchor_x=pos.x+leaderboard_left+(window.x-igGetStyle()->WindowPadding.x-leaderboard_left)*.5f;party_anchor_y=at.y+4;party_anchor_frame=igGetFrameCount();}
-    igPopStyleVar(2);igPopFont();return;
+    igPopStyleVar(2);igPopFont();
+    if(!party_apart)party_close_confirm(d);
+    return;
   }
   for(size_t i=0;i<d->user_count;i++){
     const social_profile* p=&d->users[i];bool mine=p->id==d->self_id;const social_clan_marker* selected_marker=active_clan_marker(d,p->id);if(mine?(!selected_marker||!clan_list_present(env,p)):!clan_present(env,p))continue;

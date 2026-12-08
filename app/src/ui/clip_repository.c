@@ -1,3 +1,13 @@
+/*
+ * File:   app/src/ui/clip_repository.c
+ * Author: Vinc1047
+ * Added:  before 2026-12-08
+ * Last Edited by: Vinc1047 [2026-12-08]
+ *
+ * Notes:
+ *  - Clip Repository browser and clip viewer with its comments
+ *  - comments are threads one level deep (backend clips.go): a top comment, then its replies in the order sent
+ */
 #include "clip_repository.h"
 #include "clip_delete_confirm.h"
 #include "tour.h"
@@ -81,6 +91,10 @@ typedef struct clip_comment {
   // Its censored words (backend chat_censor.go, asked for with censor=1).
   social_censor censor[SOCIAL_CENSORED];
   size_t censor_count;
+  // A reply: its thread's top comment, and whom it answered when that was a reply too. replies: a top comment's.
+  unsigned reply, replies;
+  char reply_to_name[64], lang[8];
+  ui_comment_reactions reactions;
 } clip_comment;
 size_t social_parse_censor(struct mg_str item, const char* text, social_censor* out, size_t max);
 
@@ -605,6 +619,10 @@ static struct {
   // What the player is typing or changing.
   char comment[SOCIAL_TEXT], edit[SOCIAL_TEXT], title[84], report[104];
   unsigned editing;
+  // Replying: the comment answered, its thread, what is typed; and the threads whose replies show.
+  char reply[SOCIAL_TEXT];
+  unsigned replying, reply_thread, open_threads[32];
+  bool reply_focus;
   int visibility;
   bool comments_off, reporting;
   bool ask_settings, ask_delete, ask_views, closing_viewer;
@@ -680,6 +698,11 @@ static void parse_detail(const char* body, size_t length) {
     c->creator_heart = json_flag(item, "$.creatorHeart");
     c->can_edit = json_flag(item, "$.canEdit");
     c->can_delete = json_flag(item, "$.canDelete");
+    c->reply = (unsigned)json_number(item, "$.reply");
+    c->replies = (unsigned)json_number(item, "$.replies");
+    json_text(item, "$.replyToName", c->reply_to_name, sizeof(c->reply_to_name));
+    json_text(item, "$.lang", c->lang, sizeof(c->lang));
+    ui_social_comment_reactions_read(item.buf, item.len, &c->reactions);
   }
   // The clan emojis and stickers its comments hold (asked for with emoji=1).
   ui_social_comment_extras(body, length);
@@ -702,7 +725,8 @@ void ui_clip_open(const char* key) {
   forget(&view.views_job);
   snprintf(view.key, sizeof(view.key), "%s", key);
   view.open = true, view.loaded = view.failed = false, view.comment_count = 0, view.error[0] = 0;
-  view.video = 0, view.reporting = view.fullscreen = view.scrubbing = false, view.editing = 0, view.comment[0] = 0;
+  view.video = 0, view.reporting = view.fullscreen = view.scrubbing = false, view.editing = 0, view.comment[0] = 0, view.replying = view.reply_thread = 0, view.reply[0] = 0;
+  memset(view.open_threads, 0, sizeof(view.open_threads));
   view.controls_until = igGetTime() + 3;
   cache_trim();
   char path[64];
@@ -719,14 +743,15 @@ void ui_clip_open_id(unsigned id) {
   forget(&view.views_job);
   view.key[0] = 0;
   view.open = true, view.loaded = view.failed = false, view.comment_count = 0, view.error[0] = 0;
-  view.video = 0, view.reporting = view.fullscreen = view.scrubbing = false, view.editing = 0, view.comment[0] = 0;
+  view.video = 0, view.reporting = view.fullscreen = view.scrubbing = false, view.editing = 0, view.comment[0] = 0, view.replying = view.reply_thread = 0, view.reply[0] = 0;
+  memset(view.open_threads, 0, sizeof(view.open_threads));
   view.controls_until = igGetTime() + 3;
   char path[64];
   snprintf(path, sizeof(path), "/v1/clip?id=%u&view=1&emoji=1&censor=1", id);
   view.detail_job = request(path, NULL);
 }
 static struct {
-  struct { char key[12],text[SOCIAL_TEXT+16]; unsigned sticker, author, id; time_t created; } rows[16];
+  struct { char key[12],text[SOCIAL_TEXT+16]; unsigned sticker, author, id, parent, thread; time_t created; } rows[16];
   size_t count;
   social_https_job* job;
 } pending_comments;
@@ -758,9 +783,12 @@ static void escape(const char* text, char* out, size_t size) {
   }
   out[o] = 0;
 }
-static bool send_comment(const char* text,unsigned sticker) {
+// parent: the comment answered (0: a top comment), thread: its thread's top comment.
+static bool send_comment(const char* text,unsigned sticker,unsigned parent,unsigned thread) {
   if(pending_comments.count>=sizeof(pending_comments.rows)/sizeof(pending_comments.rows[0]))return false;
   size_t i=pending_comments.count++;
+  pending_comments.rows[i].parent=parent;
+  pending_comments.rows[i].thread=thread;
   snprintf(pending_comments.rows[i].text,sizeof(pending_comments.rows[i].text),"%s",text);
   snprintf(pending_comments.rows[i].key,sizeof(pending_comments.rows[i].key),"%s",view.key);
   pending_comments.rows[i].sticker=sticker;
@@ -820,8 +848,11 @@ static void poll_pending_comments(void) {
   if(!pending_comments.count||pending_comments.rows[0].author!=author)return;
   char escaped[1250],body[1400];
   escape(pending_comments.rows[0].text,escaped,sizeof(escaped));
-  snprintf(body,sizeof(body),"{\"action\":\"comment\",\"key\":\"%s\",\"text\":\"%s\",\"sticker\":%u}",
-      pending_comments.rows[0].key,escaped,pending_comments.rows[0].sticker);
+  // "comment" only on a reply: an older backend posts it as a top comment.
+  char parent[32]="";
+  if(pending_comments.rows[0].parent)snprintf(parent,sizeof(parent),",\"comment\":%u",pending_comments.rows[0].parent);
+  snprintf(body,sizeof(body),"{\"action\":\"comment\",\"key\":\"%s\",\"text\":\"%s\",\"sticker\":%u%s}",
+      pending_comments.rows[0].key,escaped,pending_comments.rows[0].sticker,parent);
   pending_comments.job=request("/v1/clips/action?emoji=1&censor=1",body);
   if(!pending_comments.job){
     char words[192];
@@ -1419,135 +1450,274 @@ static void draw_actions(bool signed_in) {
 
 }
 
+// Reacting: shown at once, then sent (the answer brings the real counts).
+static void comment_react(unsigned id, const char* emoji, bool mine) {
+  char text[120], extra[200];
+  escape(emoji, text, sizeof(text));
+  snprintf(extra, sizeof(extra), "\"comment\":%u,\"text\":\"%s\",\"value\":%d", id, text, mine ? 0 : 1);
+  if (view.action_job || view.deferred_action[0]) return;  // act() drops it while another action runs
+  act("react-comment", extra);
+  for (int i = 0; i < view.comment_count; i++) {
+    ui_comment_reactions* r = &view.comments[i].reactions;
+    if (view.comments[i].id != id) continue;
+    unsigned at = 0;
+    while (at < r->count && strcmp(r->list[at].emoji, emoji)) at++;
+    if (at == r->count) {
+      if (mine || r->count >= sizeof(r->list) / sizeof(r->list[0])) break;
+      memset(&r->list[at], 0, sizeof(r->list[at]));
+      snprintf(r->list[at].emoji, sizeof(r->list[at].emoji), "%s", emoji);
+      r->count++;
+    }
+    if (mine && r->list[at].mine) r->list[at].count--, r->list[at].mine = false;
+    else if (!mine && !r->list[at].mine) r->list[at].count++, r->list[at].mine = true;
+    if (!r->list[at].count) memmove(&r->list[at], &r->list[at + 1], (--r->count - at) * sizeof(r->list[0]));
+  }
+}
+static bool thread_open(unsigned id) {
+  for (size_t i = 0; i < sizeof(view.open_threads) / sizeof(view.open_threads[0]); i++)
+    if (view.open_threads[i] == id) return true;
+  return false;
+}
+static void thread_show(unsigned id, bool show) {
+  size_t n = sizeof(view.open_threads) / sizeof(view.open_threads[0]);
+  for (size_t i = 0; i < n; i++)
+    if (view.open_threads[i] == id) {
+      if (!show) view.open_threads[i] = 0;
+      return;
+    }
+  if (!show) return;
+  for (size_t i = 0; i < n; i++)
+    if (!view.open_threads[i]) { view.open_threads[i] = id; return; }
+  memmove(view.open_threads, view.open_threads + 1, (n - 1) * sizeof(view.open_threads[0]));
+  view.open_threads[n - 1] = id;
+}
+// One comment: its message, the hover row (reply, react, translate) and its tools (heart, pin, edit, delete) at
+// its top right. thread: the top comment of the thread it is in (itself for a top comment).
+static void draw_comment(const clip_comment* m, unsigned thread, bool pending, bool discover, bool can_write) {
+  const clip_item* c = &view.clip;
+  unsigned row = clip_post_row(m->id);
+  bool heart_new = discover && c->mine && !ui_settings_seen("TEXT_CLIP_CREATOR_HEART");
+  bool pin = !m->reply && (c->mine || c->staff);
+  int tools = pin + m->can_edit + m->can_delete + (c->mine || m->creator_heart);
+  float side = igGetFrameHeight();
+  float actions = pending ? 0 : ui_social_comment_actions_width(can_write, can_write);
+  float tools_width = tools * (side + 4) + actions + (heart_new ? ui_settings_new_bubble_width() + 4 : 0);
+  igPushID_Int((int)row);
+  ImVec2 top, room;
+  igGetCursorScreenPos(&top);
+  igGetContentRegionAvail(&room);
+  ImDrawList* draw = igGetWindowDrawList();
+  // A pinned comment's background, added under it once its height is known.
+  int under = draw->VtxBuffer.Size;
+  if (m->pinned) { ImDrawList_PrimReserve(draw, 6, 4); ImDrawList_PrimRect(draw, top, top, 0x1a5cc4ed); }
+  ui_comment_info info = {.id = m->id, .author = m->author, .sticker = m->sticker, .text = m->text, .lang = m->lang, .reactions = &m->reactions};
+  float width = fmaxf(40, room.x - tools_width - 8);
+  if (!pending && view.editing == m->id) {
+    igTextColored((ImVec4){.55f, .8f, 1, 1}, "%s", m->author_name);
+    igSetNextItemWidth(-1);
+    igInputText("##clip_edit", view.edit, sizeof(view.edit), 0, NULL, NULL);
+    if (igButton(LocalizeText("TEXT_SAVE_1509F561"), (ImVec2){110, 0})) {
+      char text[900], extra[1000];
+      escape(ui_social_comment_text(view.edit), text, sizeof(text));
+      snprintf(extra, sizeof(extra), "\"comment\":%u,\"text\":\"%s\"", m->id, text);
+      act("edit-comment", extra);
+      view.editing = 0;
+    }
+    igSameLine(0, -1);
+    if (igButton(LocalizeText("TEXT_CANCEL_19766ED6"), (ImVec2){110, 0})) view.editing = 0;
+  } else {
+    if (m->reply_to_name[0]) {
+      char to[96];
+      snprintf(to, sizeof(to), LocalizeText("TEXT_CLIP_REPLYING_TO"), m->reply_to_name);
+      igTextDisabled("\xe2\x86\xb3 %s", to);
+    }
+    ui_social_comment(m->author, m->author_name, m->text, m->censor, m->censor_count, m->sticker, m->created, m->pinned, m->edited != 0, width, pending, row);
+    if (!pending) {
+      igIndent(44);
+      ui_social_comment_footer(&info, can_write, width - 44, comment_react);
+      igUnindent(44);
+    }
+  }
+  if (pending) { igPopID(); igSeparator(); return; }
+  ImVec2 bottom;
+  igGetCursorScreenPos(&bottom);
+  if (m->pinned) {
+    ImDrawVert* v = &draw->VtxBuffer.Data[under];
+    v[0].pos = (ImVec2){top.x - 4, top.y - 3}, v[1].pos = (ImVec2){top.x + room.x, top.y - 3};
+    v[2].pos = (ImVec2){top.x + room.x, bottom.y}, v[3].pos = (ImVec2){top.x - 4, bottom.y};
+  }
+  // Its tools and the hover row show while it is under the mouse (as a chat message's); a heart that was given
+  // always shows.
+  bool hover = igIsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+      igIsMouseHoveringRect((ImVec2){top.x - 4, top.y - 3}, (ImVec2){top.x + room.x, bottom.y}, false);
+  ImVec2 after;
+  igGetCursorScreenPos(&after);
+  float x = top.x + room.x - tools * (side + 4);
+  if (ui_social_comment_actions(&info, x - 4, top.y, hover, discover, can_write, can_write, comment_react)) {
+    view.replying = m->id, view.reply_thread = thread, view.reply_focus = true;
+    view.reply[0] = 0;
+    thread_show(thread, true);
+  }
+  if (c->mine || m->creator_heart) {
+    if (hover || m->creator_heart || heart_new) {
+      igSetCursorScreenPos((ImVec2){x, top.y});
+      if (m->creator_heart) igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){1, .3f, .45f, 1});
+      igBeginDisabled(!c->mine);
+      if (ui_social_icon_button("##creator_heart", 0xe9da, (ImVec2){side, side})) {
+        char extra[80];
+        snprintf(extra, sizeof(extra), "\"comment\":%u,\"value\":%d", m->id, m->creator_heart ? 0 : 1);
+        act("heart", extra);
+        ui_settings_mark_seen("TEXT_CLIP_CREATOR_HEART");
+      }
+      igEndDisabled();
+      if (m->creator_heart) igPopStyleColor(1);
+      if (igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) igSetTooltip("%s", LocalizeText(m->creator_heart ? "TEXT_CLIP_HEARTED" : "TEXT_CLIP_CREATOR_HEART"));
+      if (heart_new) ui_settings_new_bubble_for(x - ui_settings_new_bubble_width() - 4, top.y, side, "TEXT_CLIP_CREATOR_HEART");
+    }
+    x += side + 4;
+  }
+  if (pin) {
+    if (hover || m->pinned) {
+      igSetCursorScreenPos((ImVec2){x, top.y});
+      if (igButton("##pin", (ImVec2){side, side})) {
+        char extra[48];
+        snprintf(extra, sizeof(extra), "\"comment\":%u", m->pinned ? 0u : m->id);
+        act("pin", extra);
+      }
+      ImVec2 low;
+      igGetItemRectMin(&low);
+      ui_draw_pin(draw, (ImVec2){low.x + side * .2f, low.y + side * .14f}, side * .72f, m->pinned ? 0xff5cc4ed : 0xffb0b0b0);
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText(m->pinned ? "TEXT_SERVER_UNPIN" : "TEXT_PIN_FF1CEE74"));
+    }
+    x += side + 4;
+  }
+  if (m->can_edit) {
+    if (hover) {
+      igSetCursorScreenPos((ImVec2){x, top.y});
+      if (ui_social_icon_button("##edit", 0xe905, (ImVec2){side, side})) { view.editing = m->id; snprintf(view.edit, sizeof(view.edit), "%s", m->text); }
+      if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_CLIP_EDIT"));
+    }
+    x += side + 4;
+  }
+  if (m->can_delete && hover) {
+    igSetCursorScreenPos((ImVec2){x, top.y});
+    igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){1, .45f, .45f, 1});
+    if (ui_social_icon_button("##delete", 0xe9ac, (ImVec2){side, side})) {
+      char extra[48];
+      snprintf(extra, sizeof(extra), "\"comment\":%u", m->id);
+      act("delete-comment", extra);
+    }
+    igPopStyleColor(1);
+    if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_DELETE_E2D0A549"));
+  }
+  igSetCursorScreenPos(after);
+  igSeparator();
+  igPopID();
+}
+// A pending comment of the player's, drawn as a comment.
+static clip_comment* pending_draft(size_t slot) {
+  static clip_comment draft;
+  memset(&draft, 0, sizeof(draft));
+  draft.id = pending_comments.rows[slot].id, draft.author = ui_social_self_id(), draft.sticker = pending_comments.rows[slot].sticker;
+  draft.created = pending_comments.rows[slot].created, draft.can_delete = true, draft.can_edit = !draft.sticker;
+  draft.reply = pending_comments.rows[slot].thread;
+  snprintf(draft.text, sizeof(draft.text), "%s", pending_comments.rows[slot].text);
+  return &draft;
+}
+static bool pending_here(size_t slot, unsigned thread) {
+  return pending_comments.rows[slot].author == ui_social_self_id() && !strcmp(pending_comments.rows[slot].key, view.key) &&
+      pending_comments.rows[slot].thread == thread;
+}
+// A thread's replies (YouTube style: hidden behind "View N replies" until opened), then the reply field when the
+// player answers in it.
+static void draw_thread(const clip_comment* top, int first, bool can_write) {
+  int waiting = 0;
+  for (size_t i = 0; i < pending_comments.count; i++) waiting += pending_here(i, top->id);
+  unsigned count = top->replies + (unsigned)waiting;
+  bool open = thread_open(top->id), answering = can_write && view.replying && view.reply_thread == top->id;
+  if (!count && !answering) return;
+  igIndent(44);
+  if (count) {
+    char label[64];
+    if (open) snprintf(label, sizeof(label), "\xe2\x96\xb4 %s", LocalizeText("TEXT_CLIP_HIDE_REPLIES"));
+    else if (count == 1) snprintf(label, sizeof(label), "\xe2\x96\xbe %s", LocalizeText("TEXT_CLIP_VIEW_REPLY"));
+    else { char n[48]; snprintf(n, sizeof(n), LocalizeText("TEXT_CLIP_VIEW_REPLIES"), count); snprintf(label, sizeof(label), "\xe2\x96\xbe %s", n); }
+    char id[96];
+    snprintf(id, sizeof(id), "%s##thread_%u", label, top->id);
+    igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){.45f, .72f, 1, 1});
+    igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0, 0, 0, 0});
+    if (igSmallButton(id)) thread_show(top->id, !open), open = !open;
+    igPopStyleColor(2);
+  }
+  if (open) {
+    for (int i = first; i < view.comment_count && view.comments[i].reply == top->id; i++)
+      draw_comment(&view.comments[i], top->id, false, false, can_write);
+    for (size_t i = 0; i < pending_comments.count; i++)
+      if (pending_here(i, top->id)) draw_comment(pending_draft(i), top->id, true, false, false);
+  }
+  if (answering) {
+    char gif[SOCIAL_TEXT + 16];
+    unsigned sticker = 0;
+    int sent = ui_social_comment_reply_composer("clip_reply", view.reply, gif, sizeof(gif), &sticker, "CLIP_COMMENT_STICKERS",
+        pending_comments.count < sizeof(pending_comments.rows) / sizeof(pending_comments.rows[0]), view.reply_focus);
+    view.reply_focus = false;
+    bool done = (sent == 1 && send_comment(view.reply, 0, view.replying, top->id)) || (sent == 2 && send_comment(gif, 0, view.replying, top->id)) ||
+        (sent == 3 && sticker && send_comment("", sticker, view.replying, top->id));
+    if (igSmallButton(LocalizeLabel("TEXT_CANCEL_19766ED6")) || done || (igIsKeyPressed_Bool(ImGuiKey_Escape, false) && !view.reply[0])) {
+      view.replying = view.reply_thread = 0;
+      view.reply[0] = 0;
+      if (done) thread_show(top->id, true);
+    }
+    igSpacing();
+  }
+  igUnindent(44);
+}
+
 // The comments as a chat: each as a message (picture, name, time, text or GIF), its tools on the right; the composer
-// (with emoji and GIFs) above them.
+// (with emoji and GIFs) above them. Replies sit under their thread's top comment.
 static void draw_comments(bool signed_in) {
   const clip_item* c = &view.clip;
   char heading[64];
-  unsigned self=ui_social_self_id();
-  int waiting=0;
-  for(size_t i=0;i<pending_comments.count;i++)
-    if(pending_comments.rows[i].author==self&&!strcmp(pending_comments.rows[i].key,view.key))waiting++;
-  snprintf(heading, sizeof(heading), LocalizeText("TEXT_CLIP_COMMENTS"), view.comment_count+waiting);
+  unsigned self = ui_social_self_id();
+  int waiting = 0;
+  for (size_t i = 0; i < pending_comments.count; i++)
+    if (pending_comments.rows[i].author == self && !strcmp(pending_comments.rows[i].key, view.key)) waiting++;
+  snprintf(heading, sizeof(heading), LocalizeText("TEXT_CLIP_COMMENTS"), view.comment_count + waiting);
   igSeparatorText(heading);
   bool locked = c->comments_off || c->staff_locked;
+  bool can_write = signed_in && (!locked || c->staff);
   if (!signed_in) centred_text(LocalizeText("TEXT_CLIP_SIGN_IN"), (ImVec4){.65f, .7f, .75f, 1});
-  else if (locked && !c->staff) centred_text(LocalizeText("TEXT_CLIP_COMMENTS_ARE_OFF"), (ImVec4){.65f, .7f, .75f, 1});
+  else if (!can_write) centred_text(LocalizeText("TEXT_CLIP_COMMENTS_ARE_OFF"), (ImVec4){.65f, .7f, .75f, 1});
   else {
     char gif[SOCIAL_TEXT + 16];
     unsigned sticker = 0;
     int sent = ui_social_comment_composer("clip_comment", view.comment, gif, sizeof(gif), &sticker, "CLIP_COMMENT_STICKERS",
-        pending_comments.count<sizeof(pending_comments.rows)/sizeof(pending_comments.rows[0]));
-    if (sent == 1 && send_comment(view.comment,0)) { view.comment[0] = 0; waiting++; }
-    else if (sent == 2 && send_comment(gif,0)) waiting++;
-    else if (sent == 3 && sticker && send_comment("",sticker)) waiting++;
+        pending_comments.count < sizeof(pending_comments.rows) / sizeof(pending_comments.rows[0]));
+    if (sent == 1 && send_comment(view.comment, 0, 0, 0)) { view.comment[0] = 0; waiting++; }
+    else if (sent == 2 && send_comment(gif, 0, 0, 0)) waiting++;
+    else if (sent == 3 && sticker && send_comment("", sticker, 0, 0)) waiting++;
   }
   igSpacing();
-  if (!view.comment_count&&!waiting) centred_text(LocalizeText("TEXT_CLIP_NO_COMMENTS"), (ImVec4){.65f, .7f, .75f, 1});
-  size_t pinned=view.comment_count&&view.comments[0].pinned?1:0;
-  for(size_t i=0;i<(size_t)view.comment_count+pending_comments.count;i++){
-    bool pending=i>=pinned&&i<pinned+pending_comments.count;
-    clip_comment draft;
-    const clip_comment* m;
-    if(pending){
-      size_t slot=pending_comments.count-1-(i-pinned);
-      if(pending_comments.rows[slot].author!=self||strcmp(pending_comments.rows[slot].key,view.key))continue;
-      draft=(clip_comment){.id=pending_comments.rows[slot].id,.author=self,.sticker=pending_comments.rows[slot].sticker,
-        .created=pending_comments.rows[slot].created,.can_delete=true};
-      snprintf(draft.text,sizeof(draft.text),"%s",pending_comments.rows[slot].text);
-      draft.can_edit=!draft.sticker;
-      m=&draft;
-    }else m=&view.comments[i<pinned?i:i-pending_comments.count];
-    unsigned row=clip_post_row(m->id);
-    bool heart_new=i==0&&c->mine&&!ui_settings_seen("TEXT_CLIP_CREATOR_HEART");
-    int comment_tools=(c->mine||c->staff)+m->can_edit+m->can_delete+(c->mine||m->creator_heart);
-    float comment_tools_width=comment_tools*(igGetFrameHeight()+4)+(heart_new?ui_settings_new_bubble_width()+4:0);
-    igPushID_Int((int)row);
-    ImVec2 top, room;
-    igGetCursorScreenPos(&top);
-    igGetContentRegionAvail(&room);
-    ImDrawList* draw = igGetWindowDrawList();
-    // A pinned comment's background, added under it once its height is known.
-    int under = draw->VtxBuffer.Size;
-    if (m->pinned) { ImDrawList_PrimReserve(draw, 6, 4); ImDrawList_PrimRect(draw, top, top, 0x1a5cc4ed); }
-    if (!pending && view.editing == m->id) {
-      igTextColored((ImVec4){.55f, .8f, 1, 1}, "%s", m->author_name);
-      igSetNextItemWidth(-1);
-      igInputText("##clip_edit", view.edit, sizeof(view.edit), 0, NULL, NULL);
-      if (igButton(LocalizeText("TEXT_SAVE_1509F561"), (ImVec2){110, 0})) {
-        char text[900], extra[1000];
-        escape(ui_social_comment_text(view.edit), text, sizeof(text));
-        snprintf(extra, sizeof(extra), "\"comment\":%u,\"text\":\"%s\"", m->id, text);
-        act("edit-comment", extra);
-        view.editing = 0;
-      }
-      igSameLine(0, -1);
-      if (igButton(LocalizeText("TEXT_CANCEL_19766ED6"), (ImVec2){110, 0})) view.editing = 0;
-    } else ui_social_comment(m->author, m->author_name, m->text, m->censor, m->censor_count, m->sticker, m->created, m->pinned, m->edited != 0, fmaxf(40,room.x-comment_tools_width-8),pending,row);
-    if(pending){igPopID();igSeparator();continue;}
-    ImVec2 bottom;
-    igGetCursorScreenPos(&bottom);
-    if (m->pinned) {
-      ImDrawVert* v = &draw->VtxBuffer.Data[under];
-      v[0].pos = (ImVec2){top.x - 4, top.y - 3}, v[1].pos = (ImVec2){top.x + room.x, top.y - 3};
-      v[2].pos = (ImVec2){top.x + room.x, bottom.y}, v[3].pos = (ImVec2){top.x - 4, bottom.y};
+  if (!view.comment_count && !waiting) centred_text(LocalizeText("TEXT_CLIP_NO_COMMENTS"), (ImVec4){.65f, .7f, .75f, 1});
+  // The newest top comment of someone else wears the New bubbles of the comment tools.
+  unsigned discover = 0;
+  for (int i = 0; i < view.comment_count && !discover; i++)
+    if (!view.comments[i].reply && view.comments[i].author != self) discover = view.comments[i].id;
+  bool drafts = false;
+  for (int i = 0; i < view.comment_count || !drafts; i++) {
+    // The player's own top comments still on their way go first, under the pinned one.
+    if (!drafts && (i >= view.comment_count || !view.comments[i].pinned)) {
+      drafts = true;
+      for (size_t k = pending_comments.count; k-- > 0;)
+        if (pending_here(k, 0)) draw_comment(pending_draft(k), 0, true, false, false);
+      if (i >= view.comment_count) break;
     }
-    // Its tools, small, at its top right: pin (the clip's owner, an admin), edit (its author), delete.
-    {
-      bool pin = c->mine || c->staff;
-      float side = igGetFrameHeight();
-      int tools = pin + m->can_edit + m->can_delete + (c->mine || m->creator_heart);
-      ImVec2 after;
-      igGetCursorScreenPos(&after);
-      float x = top.x + room.x - tools * (side + 4);
-      if(c->mine || m->creator_heart){
-        igSetCursorScreenPos((ImVec2){x,top.y});
-        if(m->creator_heart)igPushStyleColor_Vec4(ImGuiCol_Text,(ImVec4){1,.3f,.45f,1});
-        igBeginDisabled(!c->mine);
-        if(ui_social_icon_button("##creator_heart",0xe9da,(ImVec2){side,side})){
-          char extra[80];snprintf(extra,sizeof(extra),"\"comment\":%u,\"value\":%d",m->id,m->creator_heart?0:1);act("heart",extra);
-          ui_settings_mark_seen("TEXT_CLIP_CREATOR_HEART");
-        }
-        igEndDisabled();if(m->creator_heart)igPopStyleColor(1);
-        if(igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))igSetTooltip("%s",LocalizeText(m->creator_heart?"TEXT_CLIP_HEARTED":"TEXT_CLIP_CREATOR_HEART"));
-        if(heart_new)ui_settings_new_bubble_for(x-ui_settings_new_bubble_width()-4,top.y,side,"TEXT_CLIP_CREATOR_HEART");
-        x+=side+4;
-      }
-      if (pin) {
-        igSetCursorScreenPos((ImVec2){x, top.y});
-        if (igButton("##pin", (ImVec2){side, side})) {
-          char extra[48];
-          snprintf(extra, sizeof(extra), "\"comment\":%u", m->pinned ? 0u : m->id);
-          act("pin", extra);
-        }
-        ImVec2 low;
-        igGetItemRectMin(&low);
-        ui_draw_pin(draw, (ImVec2){low.x + side * .2f, low.y + side * .14f}, side * .72f, m->pinned ? 0xff5cc4ed : 0xffb0b0b0);
-        if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText(m->pinned ? "TEXT_SERVER_UNPIN" : "TEXT_PIN_FF1CEE74"));
-        x += side + 4;
-      }
-      if (m->can_edit) {
-        igSetCursorScreenPos((ImVec2){x, top.y});
-        if (ui_social_icon_button("##edit",0xe905,(ImVec2){side,side})) { view.editing = m->id; snprintf(view.edit, sizeof(view.edit), "%s", m->text); }
-        if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_CLIP_EDIT"));
-        x += side + 4;
-      }
-      if (m->can_delete) {
-        igSetCursorScreenPos((ImVec2){x, top.y});
-        igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){1, .45f, .45f, 1});
-        if (ui_social_icon_button("##delete",0xe9ac,(ImVec2){side,side})) {
-          char extra[48];
-          snprintf(extra, sizeof(extra), "\"comment\":%u", m->id);
-          act("delete-comment", extra);
-        }
-        igPopStyleColor(1);
-        if (igIsItemHovered(0)) igSetTooltip("%s", LocalizeText("TEXT_DELETE_E2D0A549"));
-      }
-      igSetCursorScreenPos(after);
-    }
-    igSeparator();
-    igPopID();
+    const clip_comment* m = &view.comments[i];
+    if (m->reply) continue;  // drawn by its thread
+    draw_comment(m, m->id, false, m->id == discover, can_write);
+    draw_thread(m, i + 1, can_write);
   }
+  ui_social_comment_picker();
 }
 
 // Title, who and when, the facts, the votes; then the buttons and the comments.

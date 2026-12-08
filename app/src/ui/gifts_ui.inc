@@ -2,10 +2,12 @@
  * File:   app/src/ui/gifts_ui.inc
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - gifts, inventory and the Rewards VIP tab; VIP items are points packs, level passes are items 21..27
+ *  - 2026-12-08 Quests tab: the weekly points bar under the daily one (one card), daily quests left and weekly right
+ *    when the page is wide enough (quest_split_min), stacked below that.
  */
 // Gifts, the inventory, timed VIP and the daily quests (backend gifts.go, wallet.go, quests.go).
 //
@@ -34,7 +36,7 @@ static const char* const quest_day_run_keys[3]={"QUEST_LOGIN_DAYS","QUEST_CHAT_D
 static const char* const rewards_new_keys[]={"REWARDS_CENTER","REWARDS_QUESTS_TAB","REWARDS_INVENTORY_TAB","REWARDS_VIP_TAB","REWARDS_STORE_VIP_TIMED","TAG_SLOTS","PROFILE_DECORATION","QUEST_LOGIN_DAYS","QUEST_CHAT_DAYS","QUEST_PLAY_DAYS","STORE_CHESTS","INVENTORY_RECYCLE","INVENTORY_MARKET","REWARDS_TOP_UP_TAB","VIP_LEVELS","TOP_UP_BOARD"};
 // The Quests tab's bubble: the tab itself while new, then the first day run not seen yet.
 static const char* quests_tab_new_key(void){if(!ui_settings_seen("REWARDS_QUESTS_TAB"))return "REWARDS_QUESTS_TAB";for(int i=0;i<3;i++)if(!ui_settings_seen(quest_day_run_keys[i]))return quest_day_run_keys[i];
-  static const char* const later[]={"QUEST_DAILY_SIX","QUEST_DAILY_BAR","QUEST_ACH_SCALES"};for(int i=0;i<3;i++)if(!ui_settings_seen(later[i]))return later[i];return NULL;}
+  static const char* const later[]={"QUEST_DAILY_SIX","QUEST_DAILY_BAR","QUEST_ACH_SCALES","QUEST_WEEKLY_BAR"};for(int i=0;i<4;i++)if(!ui_settings_seen(later[i]))return later[i];return NULL;}
 // Muted (the default): no new counts or New bubbles for the inventory anywhere, inside it or on the way to it.
 static bool inventory_muted(void){return !social_env||!social_env->usr->usrs.inventory_unmuted;}
 // The mute toggle at the top right of the Rewards Center: red while muted, green while on.
@@ -448,10 +450,12 @@ static bool quest_claim_button(const char* id,const char* label,float width){
   char full[96];snprintf(full,sizeof(full),"%s##%s",label,id);bool clicked=igButton(full,(ImVec2){width,igGetFrameHeight()*1.3f});
   igPopStyleVar(1);igPopStyleColor(4);return clicked;
 }
-static void quest_row(const social_snapshot* d,const social_quest* q,int slot){
+// Weekly quests and day runs as rows too (2026-12-08), beside the daily ones.
+static const unsigned quest_week_icons[SOCIAL_WEEKLY_KINDS]={0xe953,0xeaeb,0xe99e,0xe953,0xeaeb,0xe953,0xe93b,0xe952};
+static void quest_row(const social_snapshot* d,const social_quest* q,int slot,bool weekly){
   const ImGuiStyle* style=igGetStyle();float line=igGetTextLineHeight(),frame=igGetFrameHeight(),height=frame*1.3f+style->WindowPadding.y*2+4;
-  bool waiting=q->claim,done=q->done&&!waiting;
-  igPushID_Int(slot);
+  bool waiting=!weekly&&q->claim,done=q->done&&!waiting;
+  igPushID_Int(slot+(weekly?100:0));
   igPushStyleColor_Vec4(ImGuiCol_ChildBg,waiting?(ImVec4){.08f,.2f,.1f,.9f}:style->Colors[ImGuiCol_ChildBg]);
   igPushStyleColor_Vec4(ImGuiCol_Border,waiting?(ImVec4){.4f,1,.5f,.7f}:done?(ImVec4){.4f,1,.5f,.3f}:style->Colors[ImGuiCol_Border]);
   igPushStyleVar_Float(ImGuiStyleVar_ChildRounding,6);
@@ -459,18 +463,19 @@ static void quest_row(const social_snapshot* d,const social_quest* q,int slot){
   ImDrawList* draw=igGetWindowDrawList();ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
   float inner_h=room.y,mid=at.y+inner_h*.5f,icon=fminf(inner_h,line*2.2f);
   // The icon tile.
-  unsigned glyph=q->kind>0&&q->kind<SOCIAL_QUEST_KINDS?quest_icons[q->kind]:0xe93b;char g[8];emoji_utf8(glyph,g);
+  unsigned glyph=weekly?(q->kind>=0&&q->kind<SOCIAL_WEEKLY_KINDS?quest_week_icons[q->kind]:0xe93b):q->kind>0&&q->kind<SOCIAL_QUEST_KINDS?quest_icons[q->kind]:0xe93b;char g[8];emoji_utf8(glyph,g);
   ImDrawList_AddRectFilled(draw,(ImVec2){at.x,mid-icon*.5f},(ImVec2){at.x+icon,mid+icon*.5f},0x30ffffff,6,0);
   {float fs=icon*.55f;ImVec2 ts;ImFont_CalcTextSizeA(&ts,igGetFont(),fs,FLT_MAX,0,g,NULL,NULL);ImDrawList_AddText_FontPtr(draw,igGetFont(),fs,(ImVec2){at.x+(icon-ts.x)*.5f,mid-ts.y*.5f},done?0x80ffffff:quest_icon_color(glyph),g,NULL,0,NULL);}
   // The right block: rewards, then the action.
   char scales[48],points[24],pts[48],progress[64],text[160];points_text(q->points,points,sizeof(points));snprintf(scales,sizeof(scales),LocalizeText("TEXT_QUEST_POINTS_REWARD"),points);
-  snprintf(pts,sizeof(pts),LocalizeText("TEXT_QUEST_DAY_POINTS"),q->day);
+  int bar_points=weekly?q->week:q->day;
+  snprintf(pts,sizeof(pts),LocalizeText(weekly?"TEXT_QUEST_WEEK_POINTS":"TEXT_QUEST_DAY_POINTS"),bar_points);
   float action=fmaxf(igGetFontSize()*6.5f,100);ImVec2 ss,ps;igCalcTextSize(&ss,scales,NULL,false,-1);igCalcTextSize(&ps,pts,NULL,false,-1);
-  float reward_w=fmaxf(ss.x,q->day?ps.x:0),right=at.x+room.x,action_x=right-action,reward_x=action_x-12-reward_w;
-  ImDrawList_AddText_Vec2(draw,(ImVec2){reward_x+reward_w-ss.x,q->day?mid-line:mid-line*.5f},done?0xff6a9eb3:0xff66d1ff,scales,NULL);
-  if(q->day)ImDrawList_AddText_Vec2(draw,(ImVec2){reward_x+reward_w-ps.x,mid},done?0xff8a8a8a:0xffffc080,pts,NULL);
+  float reward_w=fmaxf(ss.x,bar_points?ps.x:0),right=at.x+room.x,action_x=right-action,reward_x=action_x-12-reward_w;
+  ImDrawList_AddText_Vec2(draw,(ImVec2){reward_x+reward_w-ss.x,bar_points?mid-line:mid-line*.5f},done?0xff6a9eb3:0xff66d1ff,scales,NULL);
+  if(bar_points)ImDrawList_AddText_Vec2(draw,(ImVec2){reward_x+reward_w-ps.x,mid},done?0xff8a8a8a:weekly?0xffffa0c8:0xffffc080,pts,NULL);
   // The goal and its progress, kept clear of the right block; a thin bar under them.
-  quest_text(q->kind,false,q->target,text,sizeof(text));quest_progress_text(q,false,progress,sizeof(progress));
+  quest_text(q->kind,weekly,q->target,text,sizeof(text));quest_progress_text(q,weekly,progress,sizeof(progress));
   float text_x=at.x+icon+10,text_r=reward_x-10;
   igPushClipRect((ImVec2){text_x,at.y},(ImVec2){text_r,at.y+inner_h},true);
   ImDrawList_AddText_Vec2(draw,(ImVec2){text_x,mid-line-2},done?0xffc8c0b8:0xfff7f2ee,text,NULL);
@@ -487,33 +492,29 @@ static void quest_row(const social_snapshot* d,const social_quest* q,int slot){
     if(quest_claim_button(id,LocalizeText("TEXT_QUEST_CLAIM_BIG"),action)&&run((social_command){.action=SOCIAL_CLAIM_QUEST,.value=slot}))reward_fx_quest_sent(d->quests.day_points,q->day);}
   else if(q->done){const char* label=LocalizeText(q->claimed?"TEXT_QUEST_CLAIMED":"TEXT_QUEST_DONE");ImVec2 ls;igCalcTextSize(&ls,label,NULL,false,-1);
     ImVec2 c={action_x+(action-ls.x-line-4)*.5f,mid-line*.5f};quest_tile_check(draw,c,line,0xff80ff66);ImDrawList_AddText_Vec2(draw,(ImVec2){c.x+line+4,c.y},0xff80ff66,label,NULL);}
-  else if(!q->fixed&&!d->quests.swapped){igSetCursorScreenPos((ImVec2){right-frame,mid-frame*.5f});
+  else if(!weekly&&!q->fixed&&!d->quests.swapped){igSetCursorScreenPos((ImVec2){right-frame,mid-frame*.5f});
     if(icon_button("##quest_swap",0xea2e,frame))run((social_command){.action=SOCIAL_SWAP_QUEST,.value=slot});
     if(igIsItemHovered(0))igSetTooltip("%s",LocalizeText("TEXT_QUEST_SWAP_HINT"));}
   // Done/claimed rows only draw, so the cursor move above needs an item or EndChild asserts (ImGui 1.92).
   igDummy((ImVec2){0,0});
   igEndChild();igPopStyleVar(1);igPopStyleColor(2);igPopID();
 }
-// The daily points bar (QU5): claimed quests fill it; each step's reward is claimed once, until midnight UTC.
-static void quest_points_bar(const social_quests* q){
-  if(q->chest_count<1)return;
-  rewards_card_begin("quest_points_bar");
-  char line[128];snprintf(line,sizeof(line),LocalizeText("TEXT_QUEST_DAY_POINTS_HEADING"),q->day_points);
-  igTextColored((ImVec4){1,.75f,.5f,1},"%s",line);item_new_bubble("QUEST_DAILY_BAR");
-  igSameLine(0,12);igTextDisabled("%s",LocalizeText("TEXT_QUEST_DAY_POINTS_HINT"));
+// One points bar: the fill and its steps. The daily one (QU5) eases with quest_bar_fx while a claimed quest flies to
+// it; the weekly one (2026-12-08) is filled by finished weekly quests and claims its steps with Value 100+step.
+static void quest_bar_line(const social_quest_chest* chests,size_t count,int have,bool week){
   ImDrawList* draw=igGetWindowDrawList();ImVec2 at,room;igGetCursorScreenPos(&at);igGetContentRegionAvail(&room);
   float side=fmaxf(34,igGetFontSize()*2.4f),pad=side*.6f,bar_y=at.y+side*.5f+6,x0=at.x+pad,x1=at.x+room.x-pad,t=(float)igGetTime();
-  int top=q->chests[q->chest_count-1].points>0?q->chests[q->chest_count-1].points:1;
-  // The fill eases to the total, held back while a claimed quest is still flying to it.
-  {int want=q->day_points;if(t<quest_bar_fx.hold_until&&quest_bar_fx.hold_points<want)want=quest_bar_fx.hold_points;
+  int top=chests[count-1].points>0?chests[count-1].points:1;float shown=(float)have;
+  if(!week){int want=have;if(t<quest_bar_fx.hold_until&&quest_bar_fx.hold_points<want)want=quest_bar_fx.hold_points;
    if(igGetFrameCount()-quest_bar_fx.frame>1)quest_bar_fx.shown=(float)want;else quest_bar_fx.shown+=((float)want-quest_bar_fx.shown)*fminf(1,igGetIO_Nil()->DeltaTime*6);
-   quest_bar_fx.x0=x0;quest_bar_fx.x1=x1;quest_bar_fx.y=bar_y;quest_bar_fx.top=top;quest_bar_fx.frame=igGetFrameCount();}
-  float fill=x0+(x1-x0)*fminf(1,quest_bar_fx.shown/(float)top);
+   quest_bar_fx.x0=x0;quest_bar_fx.x1=x1;quest_bar_fx.y=bar_y;quest_bar_fx.top=top;quest_bar_fx.frame=igGetFrameCount();shown=quest_bar_fx.shown;}
+  float fill=x0+(x1-x0)*fminf(1,shown/(float)top);
   ImDrawList_AddRectFilled(draw,(ImVec2){x0,bar_y-4},(ImVec2){x1,bar_y+4},0xff2a2420,4,0);
-  if(fill>x0+1)ImDrawList_AddRectFilledMultiColor(draw,(ImVec2){x0,bar_y-3},(ImVec2){fill,bar_y+3},0xff2090ff,0xff40d0ff,0xff40d0ff,0xff2090ff);
-  for(size_t i=0;i<q->chest_count;i++){const social_quest_chest* c=&q->chests[i];bool reached=q->day_points>=c->points,ready=reached&&!c->claimed;
+  if(fill>x0+1){if(week)ImDrawList_AddRectFilledMultiColor(draw,(ImVec2){x0,bar_y-3},(ImVec2){fill,bar_y+3},0xffff7050,0xffffa0c8,0xffffa0c8,0xffff7050);
+    else ImDrawList_AddRectFilledMultiColor(draw,(ImVec2){x0,bar_y-3},(ImVec2){fill,bar_y+3},0xff2090ff,0xff40d0ff,0xff40d0ff,0xff2090ff);}
+  for(size_t i=0;i<count;i++){const social_quest_chest* c=&chests[i];bool reached=have>=c->points,ready=reached&&!c->claimed;
     float x=x0+(x1-x0)*(float)c->points/(float)top;ImVec2 center={x,bar_y};
-    igPushID_Int((int)i);igSetCursorScreenPos((ImVec2){x-side*.5f,bar_y-side*.5f});igInvisibleButton("##quest_step",(ImVec2){side,side},0);
+    igPushID_Int((week?100:0)+(int)i);igSetCursorScreenPos((ImVec2){x-side*.5f,bar_y-side*.5f});igInvisibleButton("##quest_step",(ImVec2){side,side},0);
     bool hovered=igIsItemHovered(0);
     if(ready){float pulse=.5f+.5f*sinf(t*4+(float)i);for(int k=4;k>=1;k--)ImDrawList_AddCircleFilled(draw,center,side*.7f*k/4.f,igColorConvertFloat4ToU32((ImVec4){1,.8f,.3f,.08f+.06f*pulse}),24);}
     float alpha=c->claimed?.35f:reached?1:.6f,bob=ready?sinf(t*5)*2:0;
@@ -522,17 +523,31 @@ static void quest_points_bar(const social_quests* q){
       char n[16];snprintf(n,sizeof(n),"%d",c->scales);ImVec2 ns;igCalcTextSize(&ns,n,NULL,false,-1);ImVec2 bmax={lo.x+side*.8f,lo.y+side*.8f},bmin={bmax.x-ns.x-6,bmax.y-ns.y-1};
       ImDrawList_AddRectFilled(draw,bmin,bmax,0xb0000000,3,0);ImDrawList_AddText_Vec2(draw,(ImVec2){bmin.x+3,bmin.y},0xff66d9ff,n,NULL);}
     if(c->claimed){char tick[8];emoji_utf8(0xea10,tick);ImDrawList_AddText_Vec2(draw,(ImVec2){x+side*.2f,bar_y-side*.5f},0xff80ff66,tick,NULL);}
-    {char n[16];snprintf(n,sizeof(n),"%d",c->points);ImVec2 ns;igCalcTextSize(&ns,n,NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){x-ns.x*.5f,bar_y+side*.5f+2},reached?0xff66d1ff:0xff7a8a99,n,NULL);}
+    {char n[16];snprintf(n,sizeof(n),"%d",c->points);ImVec2 ns;igCalcTextSize(&ns,n,NULL,false,-1);ImDrawList_AddText_Vec2(draw,(ImVec2){x-ns.x*.5f,bar_y+side*.5f+2},reached?(week?0xffffa0c8:0xff66d1ff):0xff7a8a99,n,NULL);}
     if(hovered){igBeginTooltip();
       if(c->chest>0){char title[96];chest_title(c->kind,c->chest,title,sizeof(title));igText("%s",title);}
       else igText("%d %s",c->scales,LocalizeText("TEXT_QUEST_SCALES"));
       if(c->claimed)igTextDisabled("%s",LocalizeText("TEXT_QUEST_CLAIMED"));
       else if(ready)igTextColored((ImVec4){.4f,1,.5f,1},"%s",LocalizeText("TEXT_QUEST_DAY_STEP_READY"));
-      else igTextDisabled(LocalizeText("TEXT_QUEST_DAY_STEP_MORE"),c->points-q->day_points);
+      else igTextDisabled(LocalizeText(week?"TEXT_QUEST_WEEK_STEP_MORE":"TEXT_QUEST_DAY_STEP_MORE"),c->points-have);
       igEndTooltip();}
-    if(ready&&igIsItemClicked(0)&&run((social_command){.action=SOCIAL_QUEST_CHEST,.value=(int)i}))reward_fx_sent(SOCIAL_QUEST_CHEST,SOCIAL_ITEM_QUEST_POINTS,false);
+    if(ready&&igIsItemClicked(0)&&run((social_command){.action=SOCIAL_QUEST_CHEST,.value=(week?100:0)+(int)i})){reward_fx_sent(SOCIAL_QUEST_CHEST,SOCIAL_ITEM_QUEST_POINTS,false);if(week)ui_settings_mark_seen("QUEST_WEEKLY_BAR");}
     igPopID();}
   igSetCursorScreenPos((ImVec2){at.x,bar_y+side*.5f+igGetTextLineHeight()+6});igDummy((ImVec2){room.x,2});
+}
+// The points card: the daily bar, and under it the weekly one when the backend sends it.
+static void quest_points_bar(const social_quests* q){
+  if(q->chest_count<1)return;
+  rewards_card_begin("quest_points_bar");
+  char line[128];snprintf(line,sizeof(line),LocalizeText("TEXT_QUEST_DAY_POINTS_HEADING"),q->day_points);
+  igTextColored((ImVec4){1,.75f,.5f,1},"%s",line);item_new_bubble("QUEST_DAILY_BAR");
+  igSameLine(0,12);igTextDisabled("%s",LocalizeText("TEXT_QUEST_DAY_POINTS_HINT"));
+  quest_bar_line(q->chests,q->chest_count,q->day_points,false);
+  if(q->week_chest_count){igDummy((ImVec2){0,4});
+    snprintf(line,sizeof(line),LocalizeText("TEXT_QUEST_WEEK_POINTS_HEADING"),q->week_points);
+    igTextColored((ImVec4){.78f,.63f,1,1},"%s",line);item_new_bubble("QUEST_WEEKLY_BAR");
+    igSameLine(0,12);igTextDisabled("%s",LocalizeText("TEXT_QUEST_WEEK_POINTS_HINT"));
+    quest_bar_line(q->week_chests,q->week_chest_count,q->week_points,true);}
   rewards_card_end();
 }
 // Achievement Scales (QU3): what unlocked achievements left to claim, in one go.
@@ -547,6 +562,8 @@ static void quest_achievement_scales(const social_quests* q){
     if(quest_claim_button("ach",LocalizeText("TEXT_QUEST_CLAIM_BIG"),w)&&run((social_command){.action=SOCIAL_CLAIM_ACHIEVEMENT_SCALES})){ui_settings_mark_seen("QUEST_ACH_SCALES");reward_fx_sent(SOCIAL_CLAIM_ACHIEVEMENT_SCALES,SOCIAL_ITEM_QUEST_POINTS,false);}}
   rewards_card_end();
 }
+// Below this many font sizes of width the daily and weekly quests stack instead of sitting side by side.
+static const float quest_split_min=52;
 static void rewards_quests_tab(const social_snapshot* d){
   ui_settings_mark_seen("REWARDS_QUESTS_TAB");
   const social_quests* q=&d->quests;rewards_balance(d);
@@ -555,17 +572,26 @@ static void rewards_quests_tab(const social_snapshot* d){
   centered_heading(LocalizeText("TEXT_QUESTS_RULES"),(ImVec4){.55f,.6f,.66f,1});
   time_t now=time(NULL);char left[48],heading[160],bonus[24];
   enum{QUEST_TILES_MAX=32};quest_tile_info tiles[QUEST_TILES_MAX];int n;
-  snprintf(heading,sizeof(heading),LocalizeText("TEXT_QUESTS_DAILY_HEADING"),gift_time_left(q->day_ends-now,left,sizeof(left)));igSeparatorText(heading);
   quest_points_bar(q);
+  // Daily quests on the left, weekly on the right (user, 2026-12-08); a narrow page stacks them as before.
+  ImVec2 room;igGetContentRegionAvail(&room);
+  bool split=q->chest_count&&room.x>=igGetFontSize()*quest_split_min&&igBeginTable("quest_split",2,ImGuiTableFlags_SizingStretchSame,(ImVec2){0,0},0);
+  if(split){igTableNextRow(0,0);igTableSetColumnIndex(0);}
+  snprintf(heading,sizeof(heading),LocalizeText("TEXT_QUESTS_DAILY_HEADING"),gift_time_left(q->day_ends-now,left,sizeof(left)));igSeparatorText(heading);
   // Older backends send three and no Claim: their tiles stay.
-  if(q->chest_count){for(size_t i=0;i<q->daily_count;i++){quest_row(d,&q->daily[i],(int)i);if(i==3&&!ui_settings_seen("QUEST_DAILY_SIX")){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(lo.x-6,lo.y-igGetFontSize()*.55f,igGetFontSize(),"QUEST_DAILY_SIX");}}}
+  if(q->chest_count){for(size_t i=0;i<q->daily_count;i++){quest_row(d,&q->daily[i],(int)i,false);if(i==3&&!ui_settings_seen("QUEST_DAILY_SIX")){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(lo.x-6,lo.y-igGetFontSize()*.55f,igGetFontSize(),"QUEST_DAILY_SIX");}}}
   else{n=0;for(size_t i=0;i<q->daily_count&&n<QUEST_TILES_MAX;i++)quest_tile_fill(d,&q->daily[i],false,(int)i,&tiles[n++]);quest_grid(d,tiles,n);}
   quest_achievement_scales(q);
   snprintf(heading,sizeof(heading),LocalizeText(q->all_done?"TEXT_QUESTS_ALL_DONE":"TEXT_QUESTS_ALL_BONUS"),points_text(q->all_bonus,bonus,sizeof(bonus)));centered_heading(heading,q->all_done?(ImVec4){.4f,1,.5f,1}:(ImVec4){.85f,.88f,.92f,1});
   {char streak_bonus[24];snprintf(heading,sizeof(heading),LocalizeText("TEXT_QUESTS_STREAK"),q->streak,points_text(q->streak_bonus,streak_bonus,sizeof(streak_bonus)));centered_heading(heading,(ImVec4){.65f,.7f,.75f,1});}
+  if(split)igTableSetColumnIndex(1);
   snprintf(heading,sizeof(heading),LocalizeText("TEXT_QUESTS_WEEKLY_HEADING"),gift_time_left(q->week_ends-now,left,sizeof(left)));igSeparatorText(heading);
-  n=0;for(size_t i=0;i<q->weekly_count&&n<QUEST_TILES_MAX;i++)quest_tile_fill(d,&q->weekly[i],true,(int)i,&tiles[n++]);
-  quest_grid(d,tiles,n);
+  // With the weekly bar the weekly quests are rows like the daily ones; the day runs keep their own bubbles.
+  if(q->week_chest_count){for(size_t i=0;i<q->weekly_count;i++){const social_quest* w=&q->weekly[i];quest_row(d,w,(int)i,true);
+      if(w->kind>=SOCIAL_WEEKLY_LOGIN_DAYS&&w->kind<=SOCIAL_WEEKLY_PLAY_DAYS){const char* key=quest_day_run_keys[w->kind-SOCIAL_WEEKLY_LOGIN_DAYS];
+        if(!ui_settings_seen(key)){ImVec2 lo,hi;igGetItemRectMin(&lo);igGetItemRectMax(&hi);ui_settings_new_bubble_for(lo.x-6,lo.y-igGetFontSize()*.55f,igGetFontSize(),key);}}}}
+  else{n=0;for(size_t i=0;i<q->weekly_count&&n<QUEST_TILES_MAX;i++)quest_tile_fill(d,&q->weekly[i],true,(int)i,&tiles[n++]);quest_grid(d,tiles,n);}
+  if(split)igEndTable();
   igSeparatorText(LocalizeText("TEXT_QUESTS_MILESTONES"));
   static const char* const names[SOCIAL_MILESTONE_KINDS]={"TEXT_QUEST_M_KILLS","TEXT_QUEST_M_PLAY","TEXT_QUEST_M_SCORE","TEXT_QUEST_M_TOP_DAYS","TEXT_QUEST_M_DOME","TEXT_QUEST_M_LOYAL"};
   n=0;for(size_t i=0;i<q->milestone_count&&n<QUEST_TILES_MAX;i++){const social_milestone_quest* m=&q->milestones[i];if(m->kind<0||m->kind>=SOCIAL_MILESTONE_KINDS||m->tiers<1)continue;

@@ -2,7 +2,7 @@
  * File:   app/src/ui/store_ui.inc
  * Author: Vinc1047
  * Added:  2026-11-29
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - The Rewards Center's Store tab: a sidebar of sections (VIP, Chests, Decorations, Extras, the dev Chest Lab)
@@ -16,7 +16,8 @@
  *    PROFILE_DECORATION_PACKS as before, TAG_SLOTS on Extras, REWARDS_STORE_VIP_TIMED on VIP. A page marks its key
  *    seen once it is drawn, never on the click that leads there.
  *  - Every sidebar entry has a glyph from the icon font (store_nav_icon); the tree lines start after it.
- *  - A clicked decoration shows in a third table column (deco_drawer_draw), not a floating window.
+ *  - A clicked decoration shows in a third table column (deco_drawer_draw), not a floating window. A clicked chest
+ *    tier uses the same column (chest_store_details), with its Buy, x5/x10, Reset Limit and Open buttons.
  */
 
 enum {STORE_PAGE_VIP=0,STORE_PAGE_EXTRAS=1,STORE_PAGE_TOP_UP=2,STORE_PAGE_DECO=10,STORE_PAGE_CHESTS=20,STORE_PAGE_LAB=30};
@@ -139,7 +140,9 @@ static void rewards_store_tab(const social_snapshot* d){
   float sidebar=widest+ui_social_window_padding(style->WindowPadding).x*2+style->FramePadding.x*2+ui_settings_new_bubble_width()+8;
   // A decoration's details sit in a third column, fixed beside the grid like the inventory's.
   if(store_page<STORE_PAGE_DECO||store_page>=STORE_PAGE_CHESTS)deco_drawer.id=0;
-  ImVec2 whole;igGetContentRegionAvail(&whole);const bool details=deco_drawer_open(d);
+  // The same column holds a picked chest tier's details and buttons (2026-12-08).
+  if(store_page!=STORE_PAGE_CHESTS)chest_store_pick=0;
+  ImVec2 whole;igGetContentRegionAvail(&whole);const bool chest_details=chest_store_pick!=0,details=chest_details||deco_drawer_open(d);
   if(!igBeginTable("##store_browser",details?3:2,ImGuiTableFlags_SizingStretchProp,(ImVec2){0,0},0))return;
   igTableSetupColumn("Sections",ImGuiTableColumnFlags_WidthFixed,sidebar,0);igTableSetupColumn("Page",ImGuiTableColumnFlags_WidthStretch,0,0);
   if(details)igTableSetupColumn("Details",ImGuiTableColumnFlags_WidthFixed,fminf(380,fmaxf(260,whole.x*.3f)),0);
@@ -150,7 +153,9 @@ static void rewards_store_tab(const social_snapshot* d){
   if(chests||lab){bool in=store_page==STORE_PAGE_CHESTS;
     int reset_kind=chest_reset_kind(d);
     const char* chest_key=!ui_settings_seen("STORE_CHESTS")?"STORE_CHESTS":reset_kind?CHEST_RESET_KEY:!ui_settings_seen(CHEST_WINNERS_KEY)?CHEST_WINNERS_KEY:NULL;
-    if(store_nav_entry(top_icons[1],tops[1],in,0,false,chest_key,in?0:store_chests_held(d,0))){store_page=STORE_PAGE_CHESTS;store_chest_scroll=reset_kind;}}
+    if(store_nav_entry(top_icons[1],tops[1],in,0,false,chest_key,in?0:store_chests_held(d,0))){store_page=STORE_PAGE_CHESTS;store_chest_scroll=reset_kind;
+      // Straight to the locked tier, so its Reset Limit (and its New bubble) is in view.
+      if(reset_kind)chest_store_pick=CHEST_PICK(reset_kind,chest_reset_tier(d,reset_kind));}}
   if(decos){bool fresh=!ui_settings_seen("PROFILE_DECORATION");
     if(store_nav_entry(top_icons[2],tops[2],false,0,false,fresh?"PROFILE_DECORATION":NULL,0))store_page=STORE_PAGE_DECO+1;
     int last=d->decoration_pack_count?5:4;
@@ -169,7 +174,7 @@ static void rewards_store_tab(const social_snapshot* d){
   else if(store_page==STORE_PAGE_CHESTS){ui_settings_mark_seen("STORE_CHESTS");chest_store_page(d,lab,chest_icons,&store_chest_scroll);}
   else if(store_page==STORE_PAGE_LAB){ui_settings_mark_seen("STORE_CHESTS");chest_lab_page(d);}
   igEndChild();
-  if(details){igTableNextColumn();deco_drawer_draw(d);}
+  if(details){igTableNextColumn();if(chest_details)chest_store_details(d);else deco_drawer_draw(d);}
   igEndTable();
 }
 

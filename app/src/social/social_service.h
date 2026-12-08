@@ -2,7 +2,7 @@
  * File:   app/src/social/social_service.h
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - social snapshot types and command numbers; keep action numbers in step with the backend
@@ -522,8 +522,8 @@ enum { SOCIAL_WEEKLY_REGULAR, SOCIAL_WEEKLY_CENTURION, SOCIAL_WEEKLY_BIG_SNAKE, 
   // Day runs (2026-11-22): signing in, the global or regional chat, a finished game, each on 7 days in a row.
   SOCIAL_WEEKLY_LOGIN_DAYS, SOCIAL_WEEKLY_CHAT_DAYS, SOCIAL_WEEKLY_PLAY_DAYS, SOCIAL_WEEKLY_KINDS };
 enum { SOCIAL_MILESTONE_KILLS, SOCIAL_MILESTONE_PLAY, SOCIAL_MILESTONE_SCORE, SOCIAL_MILESTONE_TOP_DAYS, SOCIAL_MILESTONE_DOME, SOCIAL_MILESTONE_LOYAL, SOCIAL_MILESTONE_KINDS };
-// day: daily points; claim: done and waiting for Claim; fixed: never swapped (Open the Game).
-typedef struct social_quest { int kind, progress, target, day; double points; bool done, claim, claimed, fixed; } social_quest;
+// day: daily points (week: weekly points of a weekly quest); claim: done and waiting for Claim; fixed: never swapped (Open the Game).
+typedef struct social_quest { int kind, progress, target, day, week; double points; bool done, claim, claimed, fixed; } social_quest;
 // A step of the daily points bar: Scales, or a decoration chest (tier 1-3) of kind (chest kinds 3-5).
 typedef struct social_quest_chest { int points, scales, chest, kind; bool claimed; } social_quest_chest;
 typedef struct social_milestone_quest { int kind, tier, tiers; long long value, targets[4]; int points[4]; } social_milestone_quest;
@@ -531,6 +531,8 @@ typedef struct social_quests {
   bool known, eligible, swapped, all_done; int streak; double all_bonus, streak_bonus; time_t day_ends, week_ends;
   social_quest daily[SOCIAL_DAILY_QUESTS]; size_t daily_count;
   int day_points, all_points; social_quest_chest chests[SOCIAL_QUEST_CHESTS]; size_t chest_count;
+  // The weekly points bar (2026-12-08), drawn under the daily one; its steps are claimed with Value 100+step.
+  int week_points; social_quest_chest week_chests[SOCIAL_QUEST_CHESTS]; size_t week_chest_count;
   double ach_scales, ach_tiers[4]; social_quest weekly[SOCIAL_WEEKLY_KINDS]; size_t weekly_count;
   social_milestone_quest milestones[SOCIAL_MILESTONE_KINDS]; size_t milestone_count;
 } social_quests;

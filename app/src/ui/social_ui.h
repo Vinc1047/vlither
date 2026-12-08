@@ -2,7 +2,7 @@
  * File:   app/src/ui/social_ui.h
  * Author: Vinc1047
  * Added:  before 2026-12-01
- * Last Edited by: Vinc1047 [2026-12-07]
+ * Last Edited by: Vinc1047 [2026-12-08]
  *
  * Notes:
  *  - what the rest of the client uses from Vlither Social
@@ -169,6 +169,23 @@ const char* ui_social_comment_text(const char* text);
 // text (with its clan emojis), 2: a GIF was picked (gif_text: its message), 3: a sticker was (*sticker: its id; NULL:
 // no sticker button). sticker_key: that section's New bubble key for the sticker button.
 int ui_social_comment_composer(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled);
+// The same for a reply in a comment thread (focus: put the cursor in it this frame).
+int ui_social_comment_reply_composer(const char* id,char* input,char* gif_text,size_t gif_size,unsigned* sticker,const char* sticker_key,bool enabled,bool focus);
+// Reactions, replies and translation on comments, as in the chats (2026-12-08). A comment's "reactions" as the backend
+// sends them (reactionViews), read from its JSON item.
+typedef struct ui_comment_reactions {struct {char emoji[48];unsigned count;bool mine;unsigned users[3];unsigned user_count;} list[24];unsigned count;} ui_comment_reactions;
+void ui_social_comment_reactions_read(const char* item,size_t length,ui_comment_reactions* out);
+// Sends the player's reaction; mine: it is there already, so it comes off.
+typedef void (*ui_comment_react_fn)(unsigned id,const char* emoji,bool mine);
+typedef struct ui_comment_info {unsigned id,author,sticker;const char* text;const char* lang;const ui_comment_reactions* reactions;} ui_comment_info;
+// Under a comment's text: its translation while shown, then its reaction chips.
+void ui_social_comment_footer(const ui_comment_info* c,bool can_react,float width,ui_comment_react_fn react);
+// The hover row, right to left from right at y: Reply, add reaction, translate. show: the comment is under the mouse;
+// discover: it wears the New bubbles (CLIP_COMMENT_REPLY, _REACTIONS, _TRANSLATE in turn). True when Reply was pressed.
+bool ui_social_comment_actions(const ui_comment_info* c,float right,float y,bool show,bool discover,bool can_react,bool can_reply,ui_comment_react_fn react);
+float ui_social_comment_actions_width(bool can_react,bool can_reply);
+// The reaction picker of the comment section: once a frame, after its comments.
+void ui_social_comment_picker(void);
 unsigned ui_social_active_clan(void);
 bool ui_social_current_clan(char* tag,size_t tag_size,char* name,size_t name_size);
 // Shares a Clip Repository clip in a chat: channel SOCIAL_GLOBAL, SOCIAL_TEAM (target: the clan) or SOCIAL_DM (target: the player).
