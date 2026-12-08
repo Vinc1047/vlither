@@ -1,0 +1,12 @@
+# The servers a fresh install starts with: host:port id, one server per line.
+# Your own list is app/res/user/servers.txt; this file is replaced by every update.
+45.158.39.98:444 9119 0 0
+45.158.39.122:444 5671 0 0
+45.158.39.114:444 5196 0 0
+45.158.39.98:475 6564 0 0
+45.158.39.122:475 2484 0 0
+45.158.39.114:475 8880 0 0
+45.158.39.98:443 9121 0 0
+45.158.39.122:443 5674 0 0
+45.158.39.114:443 2819 0 0
+216.128.169.33:444 BDBR 0 0

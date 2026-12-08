@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Stream</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style>
+</head><body><script>
+// The stream player in the Streamers window (app/src/ui/stream_player.c): the official Twitch or YouTube embed of
+// the stream named after the #. Served as https://player.vlither.example/, the parent Twitch is told.
+const q = new URLSearchParams(location.hash.slice(1)), ok = s => /^[A-Za-z0-9_-]{1,64}$/.test(s || '');
+// muted=1: the Streamer Radar's hidden player (app/src/ui/streamer_radar.c), which only reads the pictures.
+const muted = q.get('muted') === '1';
+const frame = document.createElement('iframe');
+frame.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
+frame.allowFullscreen = true;
+if (q.get('platform') === 'twitch' && ok(q.get('channel')))
+  frame.src = 'https://player.twitch.tv/?channel=' + q.get('channel') + '&parent=' + location.hostname + '&autoplay=true&muted=' + (muted ? 'true' : 'false');
+else if (q.get('platform') === 'youtube' && ok(q.get('id')))
+  frame.src = 'https://www.youtube-nocookie.com/embed/' + q.get('id') + '?autoplay=1&playsinline=1&rel=0' + (muted ? '&mute=1' : '');
+if (frame.src) document.body.appendChild(frame);
+</script></body></html>

@@ -1,5 +1,6 @@
-# Builds the Windows client from this repository and has SignPath sign it.
+# Builds the full Windows client (app.exe + app/res) from this repository and, when set up, has SignPath sign it.
 # Runs on a tag like v2.97.29 (it must match APP_VERSION in project.lua) or by hand.
+# A tag publishes a GitHub release with vlither-windows-<version>.zip, signed or not.
 # Everything runs on GitHub-hosted runners, as SignPath's open source program requires.
 #
 # Set up once in the repository settings (Settings -> Secrets and variables -> Actions):
@@ -7,7 +8,7 @@
 #   variable SIGNPATH_ORGANIZATION_ID      from the SignPath organization page
 #   variable SIGNPATH_PROJECT_SLUG         e.g. vlither
 #   variable SIGNPATH_SIGNING_POLICY_SLUG  release-signing (test-signing until approved)
-# Without the token the build still runs and keeps the unsigned program as an artifact.
+# Without the token the program stays unsigned and the release says so.
 name: Build and sign
 
 on:
@@ -67,11 +68,16 @@ jobs:
 
       - name: Build release
         run: |
+          python3 build.py 2
           premake5 --file=project.lua gmake
           make -C build/makefiles config=release_windows CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ AR=x86_64-w64-mingw32-ar -j"$(nproc)"
           mkdir -p out/unsigned out/symbols
           cp build/bin/windows_x86_64_release/app.exe out/unsigned/
           cp build/bin/windows_x86_64_release/app.symbols.exe out/symbols/
+          # What the game reads at run time, through the same allowlist as player updates.
+          python3 tools/stage_client_resources.py app/res out/package/app/res
+          mkdir -p out/package/app/res/config
+          cp app/res/config/default_servers.txt out/package/app/res/config/
 
       # SignPath takes the program from this artifact (a zip holding app.exe).
       - name: Upload unsigned program
@@ -80,6 +86,13 @@ jobs:
         with:
           name: vlither-${{ steps.version.outputs.version }}-unsigned
           path: out/unsigned/app.exe
+          if-no-files-found: error
+
+      - name: Upload runtime files
+        uses: actions/upload-artifact@v7
+        with:
+          name: vlither-${{ steps.version.outputs.version }}-resources
+          path: out/package/
           if-no-files-found: error
 
       # Not shipped: the same build with debug information, for resolving crash logs.
@@ -129,13 +142,34 @@ jobs:
           path: signed/app.exe
           if-no-files-found: error
 
+      - name: Download unsigned program
+        if: steps.setup.outputs.ready != 'true' && github.ref_type == 'tag'
+        uses: actions/download-artifact@v7
+        with:
+          name: vlither-${{ needs.build.outputs.version }}-unsigned
+          path: signed
+
+      - name: Download runtime files
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@v7
+        with:
+          name: vlither-${{ needs.build.outputs.version }}-resources
+          path: package
+
       - name: Publish release
-        if: steps.setup.outputs.ready == 'true' && github.ref_type == 'tag'
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
+          SIGNED: ${{ steps.setup.outputs.ready }}
         run: |
-          (cd signed && zip -q "../vlither-windows-$VERSION.zip" app.exe)
-          gh release create "$GITHUB_REF_NAME" "vlither-windows-$VERSION.zip" \
-            --repo "$GITHUB_REPOSITORY" --title "Vlither $VERSION" \
-            --notes "Signed Windows build of Vlither $VERSION. See the code signing policy in the README."
+          cp signed/app.exe package/
+          (cd package && zip -qr "../vlither-windows-$VERSION.zip" app.exe app)
+          sha256sum "vlither-windows-$VERSION.zip" > "vlither-windows-$VERSION.zip.sha256"
+          if [ "$SIGNED" = true ]; then
+            notes="Signed Windows build of Vlither $VERSION. See the code signing policy in the README."
+          else
+            notes="Windows build of Vlither $VERSION, built by this repository's workflow from the tagged source (run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). The program is not code-signed. Unzip and run app.exe."
+          fi
+          gh release create "$GITHUB_REF_NAME" "vlither-windows-$VERSION.zip" "vlither-windows-$VERSION.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" --title "Vlither $VERSION" --notes "$notes"
